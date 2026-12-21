@@ -1,5 +1,7 @@
 # KalshiSDK.jl
 
+[![CI](https://github.com/varnerlab/kalshi-sdk/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/varnerlab/kalshi-sdk/actions/workflows/CI.yml?query=branch%3Amain) [![Docs](https://img.shields.io/badge/docs-dev-blue.svg)](https://varnerlab.org/kalshi-sdk/dev/)
+
 A Julia client for the trading and market data API of [Kalshi](https://kalshi.com),
 built on the architecture of [Alpaca.jl](https://github.com/varnerlab/alpaca-markets-sdk):
 a client object, one model type per endpoint under a type hierarchy, `api(client, model)`
