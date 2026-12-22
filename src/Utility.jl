@@ -542,7 +542,7 @@ end
 """
     load_client(path::AbstractString = joinpath("conf", "Configuration.toml");
         section::AbstractString = "Credentials",
-        stream_url::Union{AbstractString,Nothing} = nothing) -> KalshiClient
+        stream_url::Union{AbstractString,Nothing} = nothing, readtimeout = nothing) -> KalshiClient
 
 Read the credentials from a TOML file and build a [`KalshiClient`](@ref).
 
@@ -573,6 +573,7 @@ client = load_client("conf/Configuration.toml"; section = "demo")
 - `path::AbstractString`: the path to the TOML credentials file. The default is `conf/Configuration.toml`.
 - `section::AbstractString`: the name of the table that holds the credentials. The default is `"Credentials"`.
 - `stream_url::Union{AbstractString,Nothing}`: the websocket host. `nothing` takes the `stream_url` entry of the file when it has one, and otherwise derives it from `base_url`. Set this only if Kalshi moves the endpoint.
+- `readtimeout`: positive integer seconds to wait for a REST response. Overrides the TOML `readtimeout` entry, which defaults to 30.
 
 ### Returns
 - `KalshiClient`: the client that holds the hosts and the credentials.
@@ -590,7 +591,7 @@ status = api(client, build(MyKalshiGetExchangeStatusEndpointModel));
 """
 function load_client(path::AbstractString = joinpath("conf", "Configuration.toml");
     section::AbstractString = "Credentials",
-    stream_url::Union{AbstractString,Nothing} = nothing)::KalshiClient
+    stream_url::Union{AbstractString,Nothing} = nothing, readtimeout = nothing)::KalshiClient
 
     credentials = _read_configuration(path, section);
 
@@ -623,7 +624,14 @@ function load_client(path::AbstractString = joinpath("conf", "Configuration.toml
         keytype = Symbol(_configuration_entry(credentials, "keytype", path));
     end
 
-    return KalshiClient(String(base_url), String(stream), key_id, private_key_path, keytype);
+    # The keyword takes precedence over the account setting, including for the MCP server -
+    timeout = something(readtimeout, get(credentials, "readtimeout", 30));
+    if !(timeout isa Int)
+        throw(ArgumentError("readtimeout must be a positive integer number of seconds."));
+    end
+
+    # apply this deadline to each REST call -
+    return KalshiClient(String(base_url), String(stream), key_id, private_key_path, keytype; readtimeout = timeout);
 end
 
 """

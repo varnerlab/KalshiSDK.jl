@@ -276,7 +276,16 @@ function _property(type::String, description::String; allowed::Union{Nothing,Arr
     return property;
 end
 
-# The property of the first_row argument, which every tool that returns a table takes -
+# Exchange pages need a token because their contents can change between requests -
+function _add_page_properties!(properties)
+
+    # Only a continuation may request a later row -
+    properties["first_row"] = _property("integer", "Start at 1. For a continuation, omit or pass next_first_row.");
+    properties["continuation_token"] = _property("string", "Pass the token from the preceding block with " *
+        "the same filters and cursor. Omit for the first block of a new page.");
+end
+
+# The local endpoint list is static for the life of the server -
 function _first_row_property()::Dict{String,Any}
 
     return _property("integer", "The row where the block starts. The default is 1. A long result comes in blocks: " *

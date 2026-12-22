@@ -15,24 +15,86 @@ function _body_handler(model::Type, response::String)::String
     return response;
 end
 
-# Call a read endpoint for one page, and return one block of its table. Without max_pages = 1, the SDK would
-# download every page. When Kalshi has another page, the SDK keeps its cursor in the metadata of the table -
-function _read_table(configuration::AbstractDict, model::KalshiSDK.AbstractKalshiEndpointModel, key::String,
-    first_row::Int64)::Dict{String,Any}
+# Each server keeps up to eight unfinished pages. Tokens advance one block at a time -
+const MAX_PENDING_PAGES = 8;
 
-    df = KalshiSDK.api(_client(configuration), model; max_pages = 1);
-    cursor = DataFrames.metadata(df, "next_cursor", nothing);
-    return _block(_rows(df), key, first_row; cursor = cursor);
+function _page_block(fetch::Function, configuration, model, key, arguments)
+
+    # Bind the continuation to this server, result type, filters and exchange cursor -
+    pages = configuration["pending_pages"];
+    query = (key, KalshiSDK.url(_client(configuration), model));
+    token = _text_argument(arguments, "continuation_token");
+    first_row = _first_row_argument(arguments);
+    restart = "Restart this page without first_row or continuation_token.";
+
+    # Only the first block may contact the exchange -
+    if isnothing(token)
+
+        # Applying an old offset to a fresh response would skip or duplicate rows -
+        if first_row != 1
+            throw(ArgumentError("A later block requires its continuation_token. $(restart)"));
+        end
+        page = fetch();
+    else
+
+        # Check the token before consuming it so a mistyped query does not discard a page -
+        index = findfirst(item -> item.token == token, pages);
+        if isnothing(index) || pages[index].query != query
+            throw(ArgumentError("This continuation is unavailable for this query. $(restart)"));
+        end
+
+        # The token alone selects the next block. An explicit row must agree -
+        pending = pages[index];
+        if haskey(arguments, "first_row") && first_row != pending.first_row
+            throw(ArgumentError("This continuation starts at row $(pending.first_row). $(restart)"));
+        end
+        first_row = pending.first_row;
+        page = pending.page;
+        deleteat!(pages, index);
+    end
+
+    # Rows, cursor and any accompanying event data all come from the same response -
+    result = _block(page.rows, key, first_row; cursor = page.cursor);
+    merge!(result, page.extra);
+    if result["truncated"]
+
+        # Limit memory by evicting the least recently used page -
+        if length(pages) >= MAX_PENDING_PAGES
+            popfirst!(pages);
+        end
+        next_token = _new_identifier();
+        push!(pages, (token = next_token, query = query, first_row = result["next_first_row"], page = page));
+        result["continuation_token"] = next_token;
+        result["advice"] = "Repeat this query with the returned continuation_token. Omit first_row or set it " *
+            "to next_first_row. If the page is unavailable, restart from the first block.";
+    elseif haskey(result, "next_cursor")
+
+        # Exchange cursors select a new page, so neither continuation argument applies -
+        field = key == "rows" ? "arguments.cursor" : "cursor";
+        result["advice"] = "Set $(field) to next_cursor and keep the same filters. " *
+            "Omit first_row and continuation_token for the new page.";
+    end
+    return result;
 end
 
-# After a write fails: do we know that the exchange did not act on the request? We know it when the exchange
-# answered with a refusal, a status from 400 to 499, and when the SDK refused the request before sending it. We
-# do not know it when the connection failed or the exchange answered with a status of 500 or more: the request
-# may have arrived -
+# Fetch at most one exchange page, retaining the original cursor until its last block -
+function _read_table(configuration::AbstractDict, model::KalshiSDK.AbstractKalshiEndpointModel, key::String,
+    arguments::AbstractDict)::Dict{String,Any}
+
+    # Defer the GET until the server knows this is a new page -
+    return _page_block(configuration, model, key, arguments) do
+
+        # The SDK attaches the next exchange cursor to the table metadata -
+        df = KalshiSDK.api(_client(configuration), model; max_pages = 1);
+        return (rows = _rows(df), cursor = DataFrames.metadata(df, "next_cursor", nothing), extra = Dict{String,Any}());
+    end
+end
+
+# Distinguish a definite refusal from an unanswered write or an uncertain exchange response -
 function _is_outcome_unknown(exception)::Bool
 
     if (isa(exception, KalshiSDK.KalshiError) == true)
-        return (exception.status >= 500);
+        return exception.status == 408 || exception.status >= 500 || KalshiSDK._unknown_order_code(exception.code);
     end
     if (isa(exception, ArgumentError) == true)
         return occursin("we could not reach the exchange", exception.msg);
@@ -44,9 +106,12 @@ end
 # again before it has checked, and how to check -
 function _outcome_unknown_error(exception, what::String, check::String)::ArgumentError
 
+    # Order reads can lag a matching-engine update, even when an order filled immediately -
+    guidance = what in ("order", "amend", "decrease", "cancel") ?
+        "Reconcile orders and fills with get_orders and get_fills. Allow for delayed reads. " : "";
     reason = sprint(showerror, exception);
-    return ArgumentError("OUTCOME UNKNOWN. The $(what) was sent, and no answer came back, so the exchange may or may " *
-        "not have acted on it. Do not send it again before you check. $(check) The reason: $(reason)");
+    return ArgumentError("OUTCOME UNKNOWN. The exchange may have processed the $(what). $(check) " *
+        guidance * "Only resubmit after establishing that the first attempt had no effect. Reason: $(reason)");
 end
 
 # Send the request of a write endpoint, and return the answer of the exchange as a dictionary. A write whose
@@ -88,21 +153,22 @@ function _send_write(configuration::AbstractDict, model::KalshiSDK.AbstractKalsh
     return answer;
 end
 
-# Run a tool that reads one endpoint. The arguments of the tool are the fields of the endpoint, and first_row,
-# the row where the block starts. An argument that the call leaves out takes its value from the defaults -
+# Strip server-only fields before validating the request against the endpoint schema -
+function _endpoint_fields(arguments)
+
+    # Keep the API cursor, which selects a different exchange page -
+    return Dict{String,Any}(name => value for (name, value) ∈ arguments
+        if name ∉ ("first_row", "continuation_token"));
+end
+
+# Supply defaults for endpoint arguments that the call leaves out -
 function _endpoint_read(arguments::AbstractDict, configuration::AbstractDict, endpoint::String, key::String;
     defaults::Dict{String,Any} = Dict{String,Any}())::Dict{String,Any}
 
     entry = _find_endpoint(configuration, endpoint);
 
-    # first_row is an argument of the server. Every other argument is a field of the endpoint -
-    first_row = _first_row_argument(arguments);
-    fields = Dict{String,Any}();
-    for (name, value) ∈ arguments
-        if (name != "first_row")
-            fields[name] = value;
-        end
-    end
+    # Keep the MCP continuation fields out of the exchange request -
+    fields = _endpoint_fields(arguments);
     for (name, value) ∈ defaults
         if (_is_given(fields, name) == false)
             fields[name] = value;
@@ -110,16 +176,16 @@ function _endpoint_read(arguments::AbstractDict, configuration::AbstractDict, en
     end
 
     model = _endpoint_model(entry, fields);
-    return _read_table(configuration, model, key, first_row);
+    return _read_table(configuration, model, key, arguments);
 end
 
 # Build a tool that reads one endpoint. The input schema of the tool lists the fields of the endpoint, with the
-# descriptions from the SDK, and first_row -
+# descriptions from the SDK, and the continuation arguments -
 function _endpoint_tool(endpoints::AbstractDict, name::String, description::String, endpoint::String,
     handler::Function)::MyMCPToolModel
 
     (properties, required) = _endpoint_properties(endpoints[endpoint]);
-    properties["first_row"] = _first_row_property();
+    _add_page_properties!(properties);
     return build(MyMCPToolModel, (name = name, description = description,
         inputschema = _input_schema(properties, required), handler = handler));
 end

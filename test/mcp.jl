@@ -70,14 +70,28 @@ end
 
 # a server on this machine that reads a request and closes the connection without an answer, as a network that
 # fails after the request left. Returns the server -
-function mcp_dropping_exchange(port::Int)
+function mcp_dropping_exchange(port::Int, seen = Any[])
 
     listener = HTTP.Sockets.listen(HTTP.Sockets.localhost, port);
     @async begin
         while (isopen(listener) == true)
             try
                 socket = HTTP.Sockets.accept(listener);
-                readavailable(socket);
+                # Read headers and body before simulating the lost response -
+                method, target, _ = split(readline(socket));
+                content_length = 0;
+                for line ∈ eachline(socket)
+
+                    # The blank line separates the headers from the body -
+                    if isempty(line)
+                        break;
+                    elseif startswith(lowercase(line), "content-length:")
+                        content_length = parse(Int, strip(last(split(line, ':'))));
+                    end
+                end
+
+                # Retain only the same fields as the HTTP mock, excluding authentication headers -
+                push!(seen, (String(method), String(target), String(read(socket, content_length))));
                 close(socket);
             catch
                 break;
@@ -398,10 +412,12 @@ end
 
         tickers = String[];
         blocks = 0;
-        first_row = 1;
+        call = Dict{String,Any}("limit" => 1000);
         cursor = nothing;
         while (true)
-            (failed, result) = mcp_call(server, "search_markets", Dict{String,Any}("limit" => 1000, "first_row" => first_row));
+
+            # Read successive blocks of the same exchange page -
+            (failed, result) = mcp_call(server, "search_markets", call);
             @test failed == false
             @test result["count"] <= 300
             @test result["total_rows"] == 700
@@ -414,8 +430,10 @@ end
                 break;
             end
             @test haskey(result, "next_cursor") == false   # the cursor comes with the last block of the page
-            first_row = result["next_first_row"];
+            call["first_row"] = result["next_first_row"];
+            call["continuation_token"] = result["continuation_token"];
         end
+        @test length(seen) == 1
         @test blocks >= 3
         @test length(tickers) == 700
         @test tickers[1] == "M1" && tickers[700] == "M700"
@@ -490,7 +508,7 @@ end
             @test seen[1][2] == prefix * target
         end
 
-        # a read tool takes the fields of its endpoint and first_row, and nothing else
+        # a read tool validates its endpoint fields after removing continuation arguments
         (failed, text) = mcp_call(server, "get_market", Dict{String,Any}("ticker" => "M1", "depth" => 1));
         @test failed == true
         (failed, text) = mcp_call(server, "get_market");
@@ -742,8 +760,8 @@ end
         @test occursin("OUTCOME UNKNOWN", text) == true
         @test occursin("MINE", text) == true
         @test length(seen) == 1
-        for (tool, call) ∈ [("cancel_order", Dict{String,Any}("order_id" => "O1")),
-            ("decrease_order", Dict{String,Any}("order_id" => "O1", "reduce_by" => 1)),
+        for (tool, call) ∈ [("cancel_order", Dict{String,Any}("order_id" => "O1", "ticker" => "M1")),
+            ("decrease_order", Dict{String,Any}("order_id" => "O1", "ticker" => "M1", "reduce_by" => 1)),
             ("amend_order", Dict{String,Any}("order_id" => "O1", "ticker" => "M1", "action" => "buy", "side" => "yes",
                 "price" => 0.4, "count" => 1)),
             ("transfer_between_instances", Dict{String,Any}("from_instance" => 0, "to_instance" => 3, "amount_dollars" => 10)),
@@ -806,7 +824,7 @@ end
             return (200, mcp_order_json("O1", "resting"));
         end
         server = mcp_server(port);
-        (failed, result) = mcp_call(server, "cancel_order", Dict{String,Any}("order_id" => "O1"));
+        (failed, result) = mcp_call(server, "cancel_order", Dict{String,Any}("order_id" => "O1", "ticker" => "M1"));
         @test failed == false
         @test result["verified"] == false
         @test occursin("still reads as resting", result["note"]) == true
@@ -831,13 +849,16 @@ end
         @test failed == false
         @test seen[1][2] == "/trade-api/v2/portfolio/events/orders/O1/amend"
         @test JSON.parse(seen[1][3]) == Dict{String,Any}("ticker" => "M1", "side" => "bid", "price" => "0.4000", "count" => "5.00")
-        @test result["verified"] == true
+        @test result["verified"] == false  # the mock still reports the old price and count
+        @test count(request -> request[1] == "POST", seen) == 1
 
+        # Route the decrease explicitly to exchange shard 3 -
         empty!(seen);
-        (failed, result) = mcp_call(server, "decrease_order", Dict{String,Any}("order_id" => "O1", "reduce_by" => 5));
+        (failed, result) = mcp_call(server, "decrease_order", Dict{String,Any}("order_id" => "O1",
+            "exchange_index" => 3, "reduce_by" => 5));
         @test failed == false
         @test seen[1][2] == "/trade-api/v2/portfolio/events/orders/O1/decrease"
-        @test JSON.parse(seen[1][3]) == Dict{String,Any}("reduce_by" => "5.00")
+        @test JSON.parse(seen[1][3]) == Dict{String,Any}("reduce_by" => "5.00", "exchange_index" => 3)
         @test count(request -> request[1] == "POST", seen) == 1
 
         # both, or neither, of reduce_by and reduce_to: nothing is sent

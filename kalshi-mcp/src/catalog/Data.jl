@@ -52,40 +52,33 @@ function _get_event(arguments::AbstractDict, configuration::AbstractDict)::Dict{
 
     entry = _find_endpoint(configuration, "GetEvent");
 
-    # first_row is an argument of the server. Every other argument is a field of the endpoint -
-    first_row = _first_row_argument(arguments);
-    fields = Dict{String,Any}();
-    for (name, value) ∈ arguments
-        if (name != "first_row")
-            fields[name] = value;
+    # Cache the event and its markets together so a continuation never mixes versions -
+    model = _endpoint_model(entry, _endpoint_fields(arguments));
+    return _page_block(configuration, model, "markets", arguments) do
+
+        # the answer, as Kalshi sent it -
+        body = KalshiSDK.api(_client(configuration), model; handler = _body_handler);
+        answer = Dict{String,Any}();
+        if (isempty(strip(body)) == false)
+            answer = JSON.parse(body);
         end
-    end
-    model = _endpoint_model(entry, fields);
 
-    # the answer, as Kalshi sent it -
-    body = KalshiSDK.api(_client(configuration), model; handler = _body_handler);
-    answer = Dict{String,Any}();
-    if (isempty(strip(body)) == false)
-        answer = JSON.parse(body);
-    end
-
-    # the event. With with_nested_markets = true, Kalshi puts the markets inside the event, and otherwise beside it -
-    event = Dict{String,Any}();
-    records = get(answer, "markets", Any[]);
-    if (isa(get(answer, "event", nothing), AbstractDict) == true)
-        event = Dict{String,Any}(answer["event"]);
-        if (haskey(event, "markets") == true)
-            records = event["markets"];
-            delete!(event, "markets");
+        # the event. With with_nested_markets = true, Kalshi puts the markets inside the event, and otherwise beside it -
+        event = Dict{String,Any}();
+        records = get(answer, "markets", Any[]);
+        if (isa(get(answer, "event", nothing), AbstractDict) == true)
+            event = Dict{String,Any}(answer["event"]);
+            if (haskey(event, "markets") == true)
+                records = event["markets"];
+                delete!(event, "markets");
+            end
         end
-    end
 
-    # the markets, as the table of search_markets, in blocks -
-    markets_body = JSON.json(Dict{String,Any}("markets" => records));
-    df = KalshiSDK.process_markets_response_dataframe(KalshiSDK.MyKalshiGetMarketsEndpointModel, markets_body);
-    result = _block(_rows(df), "markets", first_row);
-    result["event"] = _json_value(event);
-    return result;
+        # the markets, as the table of search_markets, in blocks -
+        markets_body = JSON.json(Dict{String,Any}("markets" => records));
+        df = KalshiSDK.process_markets_response_dataframe(KalshiSDK.MyKalshiGetMarketsEndpointModel, markets_body);
+        return (rows = _rows(df), cursor = nothing, extra = Dict("event" => _json_value(event)));
+    end
 end
 
 # search_series: the series that match a filter -
@@ -115,7 +108,8 @@ function _add_data_tools!(tools::Array{MyMCPToolModel,1}, endpoints::AbstractDic
 
     push!(tools, _endpoint_tool(endpoints, "get_trades",
         "Read the trades of one market: one row for each trade, with the time, the YES and NO price in dollars, " *
-        "the number of contracts, and taker_side, the side that crossed the spread. Leave out ticker for the " *
+        "the contract count and the taker's direction in taker_outcome_side and taker_book_side (yes/bid or " *
+        "no/ask). Legacy taker_side can be null. Leave out ticker for the " *
         "trades of every market. The min_ts and max_ts arguments are unix timestamps in seconds.",
         "GetTrades", _get_trades));
 

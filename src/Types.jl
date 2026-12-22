@@ -241,9 +241,10 @@ string, and the signing happens in `api`.
 - `key_id::String`: the identifier of your API key, sent in the `KALSHI-ACCESS-KEY` header.
 - `private_key_path::String`: the path to the PEM file holding the private key of that key pair.
 - `keytype::Symbol`: `:ed25519` or `:rsa`. The value `:detect` asks `openssl` on the first signature and is then replaced.
+- `readtimeout::Int`: maximum wait in seconds for a REST response. Defaults to 30.
 
 ### Constructors
-- `KalshiClient(base_url, stream_url, key_id, private_key_path, keytype)`: returns a new `KalshiClient`.
+- `KalshiClient(base_url, stream_url, key_id, private_key_path, keytype; readtimeout = 30)`: returns a new `KalshiClient`.
 """
 mutable struct KalshiClient
 
@@ -255,10 +256,11 @@ mutable struct KalshiClient
     key_id::String
     private_key_path::String
     keytype::Symbol
+    readtimeout::Int
 
     # methods -
     function KalshiClient(base_url::String, stream_url::String, key_id::String,
-        private_key_path::String, keytype::Symbol)
+        private_key_path::String, keytype::Symbol; readtimeout::Int = 30)
 
         # the host, the key id, and the path to the key must each hold text -
         required = [(base_url, "base_url"), (key_id, "key_id"),
@@ -275,8 +277,14 @@ mutable struct KalshiClient
             throw(ArgumentError("KalshiClient cannot find a private key at $(private_key_path)."));
         end
 
+        # HTTP.jl disables the response timer for nonpositive values -
+        if (readtimeout <= 0)
+            throw(ArgumentError("readtimeout must be a positive number of seconds."));
+        end
+
+        # keep the timeout with the connection settings -
         return new(rstrip(base_url, '/'), rstrip(stream_url, '/'), key_id,
-            private_key_path, keytype);
+            private_key_path, keytype, readtimeout);
     end
 end
 
@@ -311,8 +319,10 @@ end
 """
     KalshiError <: Exception
 
-Thrown when the exchange refuses a request. [`api`](@ref) throws this for any
-status outside the range 200 to 299.
+[`api`](@ref) throws this for any status outside the range 200 to 299.
+After an order write, HTTP 408 or 5xx leaves the outcome unknown. Allow for
+delayed reads and check orders and fills. Only resubmit after confirming
+that the first attempt had no effect.
 
 ### Fields
 - `status::Int`: the HTTP status, e.g. `401` or `429`.
@@ -323,7 +333,7 @@ status outside the range 200 to 299.
 ### The statuses worth recognising
 - `401`: the signature was rejected. Usually a key made for the other environment, or a system clock more than a few seconds out, since the timestamp is part of the signed text.
 - `400`: a parameter was missing or malformed.
-- `404`: the ticker or the order does not exist.
+- `404`: the resource was not found. For an order, check the subaccount and exchange shard.
 - `429`: you are over the rate limit. The `api` function sends the request up to five times, with an increasing wait between the attempts, before it throws.
 """
 struct KalshiError <: Exception
@@ -389,8 +399,11 @@ end
 """
     Order
 
-One order as the exchange reports it. Returned by [`submit`](@ref),
-[`amend`](@ref), and [`cancel`](@ref).
+An order returned by [`submit`](@ref), [`amend`](@ref), [`decrease`](@ref), or
+[`cancel`](@ref). The `receipt` holds the exchange record. Compact responses can
+omit identifiers, market, direction and routing details. The SDK carries these
+forward from the request so the next operation can use them. Price, status and
+counts stay missing unless the exchange provides enough information.
 
 The exchange quotes an order from two directions at once, and both are kept:
 `outcome_side` is the contract the order is positioned for, YES or NO, and
@@ -399,16 +412,16 @@ are two readings of one fact — `"bid"` is `"yes"`, `"ask"` is `"no"` — and t
 table in [`submit`](@ref) is where the translation is written down.
 
 Prices are in dollars, as everywhere in this package: a contract at 42 cents is
-`0.42`. Both sides' prices are reported, and they sum to one.
+`0.42`. When available, the two prices sum to one.
 
 A sell comes back restated as the buy of the other contract. An order placed as
-sell YES at `0.42` returns with `outcome_side = "no"`, `book_side = "ask"`,
+sell YES at `0.42` has a full order record with `outcome_side = "no"`, `book_side = "ask"`,
 `yes_price = 0.42`, and `price = 0.58`. The `price` field is
 therefore the price you named for a buy, and one minus the price you named for a
 sell.
 
 ### Fields
-- `order_id::String`: the identifier the exchange gave the order. Empty when the record carried none.
+- `order_id::String`: exchange identifier. Empty when neither request nor response identifies the order.
 - `client_order_id::Union{Missing,String}`: the identifier you gave it, when you gave one.
 - `ticker::Union{Missing,String}`: the market.
 - `outcome_side::Union{Missing,String}`: `"yes"` or `"no"`, the contract this order is positioned for.
@@ -416,7 +429,7 @@ sell.
 - `order_type::Union{Missing,String}`: `"limit"` or `"market"`.
 - `status::Union{Missing,String}`: e.g. `"resting"`, `"executed"`, `"canceled"`.
 - `initial_count::Union{Missing,Float64}`: the number of contracts the order was placed for.
-- `fill_count::Union{Missing,Float64}`: the number filled so far.
+- `fill_count::Union{Missing,Float64}`: contracts filled by this write, or cumulative fills on a full order read.
 - `remaining_count::Union{Missing,Float64}`: the number still resting.
 - `yes_price::Union{Missing,Float64}`: the order's price for the YES contract, in dollars.
 - `no_price::Union{Missing,Float64}`: the order's price for the NO contract, in dollars. One minus `yes_price`.
@@ -428,6 +441,8 @@ sell.
 - `created_time::Union{Missing,DateTime}`: when the exchange accepted the order, in UTC.
 - `last_update_time::Union{Missing,DateTime}`: when the order last changed, in UTC.
 - `expiration_time::Union{Missing,DateTime}`: when the order expires, in UTC, when it expires at all.
+- `subaccount`, `exchange_index`: optional account and shard numbers for subsequent writes.
+- `receipt`: the original response record, without request defaults.
 """
 struct Order
 
@@ -452,6 +467,48 @@ struct Order
     created_time::Union{Missing,DateTime}
     last_update_time::Union{Missing,DateTime}
     expiration_time::Union{Missing,DateTime}
+
+    # routing values and the original record for reconciliation -
+    subaccount::Union{Nothing,Int64}
+    exchange_index::Union{Nothing,Int64}
+    receipt::Dict{String,Any}
+end
+
+# Preserve the original constructor for callers building a full order by hand -
+Order(fields::Vararg{Any,20}) = Order(fields..., nothing, nothing, Dict{String,Any}());
+
+"""
+    OrderFailure
+
+One unsuccessful or uncertain batch entry. `client_order_id` identifies the
+input when available. `error` retains the exchange code, message and details.
+When `outcome_unknown` is true, the order may have been placed.
+"""
+struct OrderFailure
+    client_order_id::Union{Missing,String}
+    error::Dict{String,Any}
+    outcome_unknown::Bool
+end
+
+"""
+    BatchOrderError <: Exception
+
+A batch contained at least one failure. Inspect `outcomes` in request order.
+Each entry is an [`Order`](@ref) or an [`OrderFailure`](@ref). Reconcile uncertain
+entries against orders and fills before taking further action.
+"""
+struct BatchOrderError <: Exception
+    outcomes::Vector{Union{Order,OrderFailure}}
+end
+
+function Base.showerror(io::IO, exception::BatchOrderError)
+
+    # Separate definite rejections from orders that may still be live -
+    failures = filter(entry -> entry isa OrderFailure, exception.outcomes);
+    unknown = count(entry -> entry.outcome_unknown, failures);
+    accepted = length(exception.outcomes) - length(failures);
+    print(io, "BatchOrderError: $(accepted) accepted, $(length(failures) - unknown) rejected, ",
+        "$(unknown) unknown. Inspect outcomes and reconcile orders and fills. Do not repeat the batch.");
 end
 
 # === THE CLIENT AND THE ERRORS ABOVE HERE =================================== #
@@ -480,7 +537,7 @@ between the two.
 - `price::Float64`: the limit price in dollars, strictly between `0.0` and `1.0`, for the contract named by `side`.
 - `time_in_force::String`: how long the order lives, one of [`KALSHI_TIME_IN_FORCE`](@ref). Defaults to `"good_till_canceled"`, which rests the order until the market closes.
 - `self_trade_prevention_type::String`: what happens when this order would trade against your own, one of [`KALSHI_SELF_TRADE_PREVENTION`](@ref). Defaults to `"taker_at_cross"`.
-- `client_order_id::Union{Nothing,String}`: your own identifier for the order. Optional, and the way to make a retry safe.
+- `client_order_id::Union{Nothing,String}`: optional identifier for reconciliation. Duplicate protection ends when the order closes. Allow for delayed reads and check orders and fills. Resubmit only after establishing that the first attempt had no effect.
 - `expiration_time::Union{Nothing,Int64}`: when the order expires, as a unix timestamp in seconds. Optional.
 - `post_only::Union{Nothing,Bool}`: whether to cancel the order instead of letting it cross the spread. Optional.
 - `reduce_only::Union{Nothing,Bool}`: whether the order may only reduce a position you already hold, never open or flip one. Optional.
@@ -534,7 +591,7 @@ Set it to the furthest you would still want the fill.
 - `price::Float64`: the worst acceptable price in dollars, for the contract named by `side`. **Required**, and a cap rather than an expectation.
 - `time_in_force::String`: `"immediate_or_cancel"` or `"fill_or_kill"`, the two that never rest. Defaults to the former, which allows a partial fill.
 - `self_trade_prevention_type::String`: what happens when this order would trade against your own, one of [`KALSHI_SELF_TRADE_PREVENTION`](@ref). Defaults to `"taker_at_cross"`.
-- `client_order_id::Union{Nothing,String}`: your own identifier for the order. Optional, and the way to make a retry safe.
+- `client_order_id::Union{Nothing,String}`: optional identifier for reconciliation. Duplicate protection ends when the order closes. Allow for delayed reads and check orders and fills. Resubmit only after establishing that the first attempt had no effect.
 - `reduce_only::Union{Nothing,Bool}`: whether the order may only reduce a position you already hold, never open or flip one. Optional.
 - `order_group_id::Union{Nothing,String}`: the group the order belongs to, for cancelling several together. Optional.
 
@@ -2350,7 +2407,9 @@ end
     mutable struct MyKalshiBatchCreateOrdersEndpointModel <: AbstractKalshiTradingEndpointModel
 
 Endpoint model for the Kalshi `POST /portfolio/events/orders/batched` endpoint.
-This endpoint places several orders in one request.
+This endpoint places several orders in one request. The wrapper contains only
+`orders`. Put any selected subaccount on each order. Check every entry for an error
+even when the HTTP status is 201.
 
 This endpoint **writes**. It sends the `payload` field as the JSON body of a
 `POST` request, and it is never paginated.
@@ -2383,7 +2442,7 @@ string. It is never paginated.
 
 ### Fields
 - `order_id::String`: the identifier the exchange gave the order.
-- `market_ticker::Union{Nothing,String}`: the market of the order, which speeds up the cancel. Optional; `nothing` leaves it out of the request.
+- `market_ticker::Union{Nothing,String}`: market for routing. Required unless `exchange_index` is nonnegative.
 - `subaccount::Union{Nothing,Int64}`: the subaccount of the order, when your account has more than one. Optional; `nothing` leaves it out of the request.
 - `exchange_index::Union{Nothing,Int64}`: the exchange instance of the order. Optional; `nothing` leaves it out of the request.
 
@@ -2486,7 +2545,8 @@ end
     mutable struct MyKalshiDecreaseOrderEndpointModel <: AbstractKalshiTradingEndpointModel
 
 Endpoint model for the Kalshi `POST /portfolio/events/orders/{order_id}/decrease` endpoint.
-This endpoint reduces the remaining size of a resting order.
+This endpoint reduces the remaining size of a resting order. Include
+`market_ticker` or a nonnegative `exchange_index` in the payload for routing.
 
 This endpoint **writes**. It sends the `payload` field as the JSON body of a
 `POST` request, and it is never paginated.

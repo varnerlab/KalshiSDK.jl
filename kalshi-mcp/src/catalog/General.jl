@@ -108,7 +108,7 @@ end
 # read_endpoint: call any endpoint that reads, and return one block of its table or its JSON -
 function _read_endpoint(arguments::AbstractDict, configuration::AbstractDict)::Dict{String,Any}
 
-    _check_argument_names(arguments, ["endpoint", "arguments", "first_row", "format"]);
+    _check_argument_names(arguments, ["endpoint", "arguments", "first_row", "continuation_token", "format"]);
     entry = _find_endpoint(configuration, _text_argument(arguments, "endpoint"; required = true));
     first_row = _first_row_argument(arguments);
     format = _choice_argument(arguments, "format", ["table", "json"]; default = "table");
@@ -122,9 +122,14 @@ function _read_endpoint(arguments::AbstractDict, configuration::AbstractDict)::D
 
     # the table of the endpoint, in blocks -
     if (format == "table")
-        result = _read_table(configuration, model, "rows", first_row);
+        result = _read_table(configuration, model, "rows", arguments);
         result["endpoint"] = entry["name"];
         return result;
+    end
+
+    # Raw JSON has no row boundaries and cannot resume a table -
+    if first_row != 1 || haskey(arguments, "continuation_token")
+        throw(ArgumentError("Use format = table to continue a page."));
     end
 
     # the JSON of the endpoint, as Kalshi sent it. JSON has no rows to cut at, so a long answer is an error -
@@ -264,7 +269,7 @@ function _add_general_tools!(tools::Array{MyMCPToolModel,1})::Nothing
     properties["endpoint"] = _property("string", "The name of an endpoint that reads, from list_endpoints, e.g., GetMarkets.");
     properties["arguments"] = _property("object", "The arguments of the endpoint, as describe_endpoint lists them, e.g., " *
         "{\"status\": \"open\", \"limit\": 100}.");
-    properties["first_row"] = _first_row_property();
+    _add_page_properties!(properties);
     properties["format"] = _property("string", "table, the default, returns the rows of the main table of the answer. " *
         "json returns the whole answer as Kalshi sent it, which can hold fields that the table leaves out.",
         allowed = ["table", "json"]);

@@ -368,6 +368,11 @@ function _http_call!(client::KalshiClient, method::String, request_url::String;
         throw(ArgumentError("the url is not properly formatted: it must start with http:// or https://"));
     end
 
+    # The client is mutable. A nonpositive timeout would disable the timer -
+    if (client.readtimeout <= 0)
+        throw(ArgumentError("readtimeout must be a positive number of seconds."));
+    end
+
     # a request body is sent as JSON text -
     payload = UInt8[];
     extra_headers = Pair{String,String}[];
@@ -387,7 +392,7 @@ function _http_call!(client::KalshiClient, method::String, request_url::String;
 
         try
             response = HTTP.request(method, request_url, request_headers, payload;
-                status_exception = false, retry = false, redirect = false);
+                status_exception = false, retry = false, redirect = false, readtimeout = client.readtimeout);
         catch exception
 
             # an interrupt is the user stopping the call, not a network failure.

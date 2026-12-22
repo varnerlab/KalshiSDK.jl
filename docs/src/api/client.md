@@ -42,6 +42,11 @@ the repository, and keep `conf/Configuration.toml` out of git — the package's
 The `stream_url` key is optional: left out, it is derived from `base_url`, since Kalshi
 serves the websocket from the same name with `-ws` added.
 
+The SDK waits up to 30 seconds for a REST response by default. Set
+`readtimeout = 10` in the account section for a ten-second limit, or use
+`load_client(; readtimeout = 10)` to override the file. Use positive whole
+seconds. A timeout after an order write [leaves its outcome unknown](trading.md#Batches-and-uncertain-outcomes).
+
 ```@docs
 KalshiClient
 load_client

@@ -1,23 +1,16 @@
 # Trading
 
-Five verbs place and manage orders. Each builds the write model its endpoint
-needs, sends it through [`api`](@ref), and returns an [`Order`](@ref).
+Use `submit`, `amend`, `decrease` and `cancel` to manage orders. The separate
+`cancelall` verb cancels resting orders and returns a table.
 
-**These verbs place orders, and an order spends money.** The other calls that
-change your account are [`api`](@ref) calls with a model that the pages under
-Endpoints mark with **writes**. Two things make an accident much less likely,
-and both are worth doing before the first `submit`:
-
-- Develop against the demo exchange. It takes the same requests and returns the same shapes, and nothing on it is real.
-- Use a read-only API key for anything that is not trading. A read-only key cannot drive any of these verbs, which is a stronger guarantee than any check in Julia.
+**On production, orders can spend real money.** Develop against the demo
+exchange and use a read-only key when you only need market or account data.
 
 ## Placing an order
 
-An order model says what to trade; the verb sends it. An order model is made
-with [`build`](@ref), like every model in this package. Prices are in dollars, as
-everywhere in this package — a contract at 42 cents is `0.42`, and the `build`
-method rejects a price outside the open interval from zero to one, which
-catches a price given in cents.
+Build the order with a price in dollars strictly between zero and one. Use
+a `Float64` for both price and count. The SDK accepts counts in hundredths
+of a contract, so write one contract as `1.0`.
 
 ```julia
 client = load_client();
@@ -26,19 +19,37 @@ order = submit(client, build(MyKalshiLimitOrderModel, (ticker = "KXBTCD-26DEC31-
     action = "buy", side = "yes", count = 1.0, price = 0.05)));
 
 order.order_id
-order.status
+order.receipt
 ```
 
-A count is a `Float64` because Kalshi supports fractional contracts down to
-`0.01`. Pass `1.0` rather than `1`: the `build` method refuses a whole number
-for a count or a price, with a message that names the key.
+A V2 order write can return a compact receipt. The SDK preserves the ticker, normalized
+side, subaccount and exchange index when known. `order.receipt` holds the
+exchange record alone. To get a full order, call
+`api(client, build(MyKalshiGetOrderEndpointModel, (order_id = order.order_id,)))`.
+A read immediately after a write can still show the previous state or return 404.
+
+## Batches and uncertain outcomes
+
+Kalshi processes each order in a batch individually. With
+`submit(client, orders; subaccount = 7)`, every entry uses subaccount 7.
+An all-success response returns a vector of orders. If any entry fails,
+catch [`BatchOrderError`](@ref) and inspect `outcomes` in input order. An
+[`Order`](@ref) contains a successful receipt. An [`OrderFailure`](@ref)
+contains the full error, an `outcome_unknown` flag and the client ID if supplied.
+A successful order may already be resting or filled. Never repeat the whole
+batch to recover one entry.
+
+Give each new order a distinct `client_order_id`. A timeout, dropped response,
+HTTP 408 or 5xx leaves the outcome unknown. Reconcile orders and fills on the
+same market and subaccount, allowing time for delayed reads. Resubmit only
+after establishing that the first attempt had no effect. Duplicate protection
+ends when an order fills, expires or is canceled. See
+[Kalshi's order error guide](https://docs.kalshi.com/getting_started/order_errors).
 
 ## Everything is quoted from the YES side
 
-You say what you mean as a buy or a sell of the YES or the NO contract, which is
-how a prediction market reads and how Kalshi's own interface reads. The order
-endpoint does not work that way: it quotes every market from the YES leg only,
-as a bid or an ask. This package translates in exactly one place.
+For a price `P` in dollars on the contract you name, the SDK sends the
+following side and price on the YES book.
 
 | what you mean | wire `side` | wire `price` |
 | --- | --- | --- |
@@ -47,34 +58,20 @@ as a bid or an ask. This package translates in exactly one place.
 | buy NO at P | `ask` | 1 - P |
 | sell NO at P | `bid` | 1 - P |
 
-The consequence worth internalising: **buying NO at `0.58` and selling YES at
-`0.42` are the same order.** They leave this package as the same bytes, and the
-exchange cannot tell them apart. That is not a quirk of the encoding — selling
-YES *is* buying NO, since the two contracts of a market split a dollar.
+Buying NO at `0.58` and selling YES at `0.42` both produce an ask at `0.42`.
+The returned order gives the exposure in `outcome_side` (NO) and the side of
+the YES book in `book_side` (ask). Neither field identifies which action the
+caller originally chose.
 
-An [`Order`](@ref) therefore comes back reporting both readings:
+On a full read, `yes_price` and `no_price` sum to one dollar. The SDK reports
+the price of the exposure in `price`, so both orders above have `price = 0.58`.
+If the receipt has no price, the price fields stay `missing`.
 
-- `outcome_side` is the contract the order is positioned for, `"yes"` or `"no"`.
-- `book_side` is where it sits on the YES book, `"bid"` or `"ask"`. These are the same bit: `bid` is `yes`, `ask` is `no`.
-- `yes_price` and `no_price` are both reported, and they sum to one.
-- `price` is **derived, not sent by the exchange.** It is the price of the `outcome_side` contract: `yes_price` when `outcome_side` is `"yes"`, and `no_price` when `outcome_side` is `"no"`. An order placed as buy NO at `0.58` reports `price = 0.58`.
+## Market orders
 
-A sell comes back restated as the buy of the other contract. An order placed as
-sell YES at `0.42` returns with `outcome_side = "no"`, `book_side = "ask"`,
-`yes_price = 0.42`, and `price = 0.58`.
-
-## There is no priceless market order
-
-The `MyKalshiMarketOrderModel` type takes a **required** price, which looks wrong and is
-not. The create-order request requires a `price` on every order it accepts, and
-the `type` field that distinguishes limit from market exists only on the
-response. An order with no price at all cannot be expressed against this API.
-
-So a market order here is an immediate-or-cancel order whose price is a
-**slippage cap**: the worst price you will accept, not the price you expect to
-pay. You pay what the book charges, which on a thin market can be anywhere
-between the touch and your cap. Set it to the furthest you would still want the
-fill, and do not read it as an estimate.
+The price of a market order is the worst price you will accept. With the
+default `immediate_or_cancel`, the exchange can fill part of the order and
+cancel the rest. Choose `fill_or_kill` if you require the entire quantity.
 
 ```@docs
 MyKalshiLimitOrderModel
@@ -82,6 +79,8 @@ build(::Type{MyKalshiLimitOrderModel}, ::NamedTuple)
 MyKalshiMarketOrderModel
 build(::Type{MyKalshiMarketOrderModel}, ::NamedTuple)
 Order
+OrderFailure
+BatchOrderError
 KALSHI_TIME_IN_FORCE
 KALSHI_SELF_TRADE_PREVENTION
 submit
@@ -96,43 +95,39 @@ cancel
 cancelall
 ```
 
-Two rules about these are worth knowing before you need them.
+**Routing.** Pass the returned order to reuse its market and account. If you
+have only an order ID, supply `market_ticker` or a nonnegative `exchange_index`
+to `decrease` and `cancel`. With an ID, also specify the subaccount if it
+differs from the key's default. A 404 from the wrong shard can leave the
+order open on its original shard.
 
-**An amend replaces all four of ticker, side, price and count.** There is no
-request that moves the price and leaves the size alone, so [`amend`](@ref)
-requires both `price` and `count` on every call. Given an [`Order`](@ref) it
-reads the ticker and the side off it; given a bare order id it requires
-`ticker`, `action`, and `side` too, since an id carries none of them. An amend
-also cannot move an order between YES and NO — to change which contract you
-hold, cancel and place a new order.
+**Amending.** Supply a price and a total count that includes contracts already
+filled. For example, after two fills of one contract each, request five
+contracts to leave three resting if there are no further fills. With an
+`Order`, quote the price for its `outcome_side`. With an ID, provide `ticker`,
+`action` and `side` and quote the price for the named side.
 
-**A decrease takes exactly one of `reduce_by` and `reduce_to`.** They are two
-ways to say a size, and they differ once the order has partly filled:
-`reduce_by = 3.0` takes three contracts off whatever is left, while
-`reduce_to = 3.0` leaves three. Naming both is two answers to one question;
-naming neither is not a decrease.
-
-[`amend`](@ref) and [`decrease`](@ref) also differ in what they cost you. An
-amend that raises the size, or improves the price, loses the order's place in the
-queue, because the exchange treats it as a new order at that price. An amend
-that only lowers the size keeps the place, and `decrease` is the verb for that
-case — it says so in its name, which is the point.
+**Decreasing.** Use `reduce_by = 3.0` to take three contracts off the resting
+quantity or `reduce_to = 3.0` to leave three resting. Choose one. A decrease
+keeps the order's place in the queue.
 
 ## A full round trip
 
 ```julia
-client = load_client();   # pointed at the demo exchange
+# Confirm the demo host before submitting the order.
+client = load_client();
+@assert client.base_url == KALSHI_DEMO_BASE_URL
 
-# a limit order well below the market, so it rests rather than filling
+# Choose a demo ticker and check the book before placing a limit order.
 order = submit(client, build(MyKalshiLimitOrderModel, (ticker = ticker,
     action = "buy", side = "yes", count = 10.0, price = 0.05)));
 
-# what is resting right now
+# Check whether the order is resting. The read can lag the write.
 resting = api(client, build(MyKalshiGetOrdersEndpointModel, (status = "resting",)));
 
-# halve it, keeping our place in the queue
+# If all ten are still resting, take five off the book.
 order = decrease(client, order; reduce_by = 5.0);
 
-# and take it off the book
+# Cancel the remaining contracts if the order is still open.
 order = cancel(client, order);
 ```

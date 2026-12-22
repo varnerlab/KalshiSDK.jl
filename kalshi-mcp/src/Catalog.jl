@@ -29,12 +29,14 @@ instance, and transfer_between_instances moves money between two instances.
 Every endpoint of the Kalshi API can be called: list_endpoints finds an endpoint, describe_endpoint lists its
 arguments, read_endpoint calls an endpoint that reads, and write_endpoint calls an endpoint that writes. The values
 of read_endpoint and write_endpoint are in the units of Kalshi, which describe_endpoint names for each argument.
-A long result comes in blocks. When a result says truncated = true, call the tool again with first_row set to its
-next_first_row. When a result holds next_cursor, pass it as cursor for the next page. download_data saves a whole
-table to a CSV file and returns the path of the file.
+For a truncated exchange table, repeat the query with its continuation_token. For list_endpoints use next_first_row
+as first_row. When the last block has next_cursor, start a new page with that cursor and omit both block arguments.
+download_data returns a CSV path. Check complete to see whether it reached the last page.
+For an order tool, sent=true means the exchange accepted the request. If verified=false, report the note and
+check the order again. Never repeat a write just because the readback failed.
 Call submit_order, cancel_order, amend_order, decrease_order, transfer_between_instances, and write_endpoint only
-after the user asks for that change. When a result says OUTCOME UNKNOWN, the request may have reached the exchange:
-check as the message says before you send anything again.""";
+after the user asks for that change. For OUTCOME UNKNOWN, allow for delayed reads and reconcile orders and fills
+or transfer history and balances. Resubmit only after establishing that the first attempt had no effect.""";
 
 # --- PUBLIC METHODS BELOW HERE -------------------------------------------------------------------------------- #
 """
@@ -56,6 +58,9 @@ function build_kalshi_server(configuration::Dict{String,Any})::MyMCPServerModel
     # the endpoints of the SDK, which the tools look up by name -
     endpoints = endpoint_registry();
     configuration["endpoints"] = endpoints;
+
+    # Continuations belong to this server and expire on restart -
+    configuration["pending_pages"] = NamedTuple[];
 
     # collect the tools of each area -
     tools = Array{MyMCPToolModel,1}();

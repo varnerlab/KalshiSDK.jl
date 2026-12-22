@@ -156,28 +156,29 @@ where you expected values, get the parsed payload and compare the keys.
 ## Trading
 
 ```julia
+# On demo, submit an order for two contracts.
 order = submit(client, build(MyKalshiLimitOrderModel, (ticker = ticker,
-    action = "buy", side = "yes", count = 1.0, price = 0.05)));
+    action = "buy", side = "yes", count = 2.0, price = 0.05)));
 
+# If both contracts are still resting, remove one and cancel the other.
 order = decrease(client, order; reduce_by = 1.0);
 order = cancel(client, order);
 ```
 
-Prices are in dollars here too — `0.42`, not `42` — and the `build` method rejects
-anything outside the open interval from zero to one, which catches a price given
-in cents. A count is a `Float64`, since Kalshi supports fractional contracts down
-to `0.01`. The five verbs are `submit`, `amend`, `decrease`, `cancel`, and
-`cancelall`; a read-only API key cannot drive any of them.
+Prices are in dollars and counts can include hundredths of a contract. The
+returned `Order` keeps the market and account for later writes. With only an
+order ID, pass `market_ticker` or `exchange_index` to `decrease` and `cancel`.
+The exchange receipt is available in `order.receipt`. A compact receipt may
+leave the price and status `missing`.
 
-**The order endpoint quotes every market from the YES side.** You say
-`action = "buy", side = "no"`; the wire says `side = "ask"` at one minus your
-price, because selling YES and buying NO are the same trade. The package
-translates in one place, and the returned order reports both readings —
-`outcome_side` for the contract you hold, `book_side` for where it sits on the
-YES book, and `price` for the price of the `outcome_side` contract. One
-consequence to internalise: buying NO at `0.58` and selling YES at `0.42` are
-indistinguishable to the exchange, so an order placed as sell YES at `0.42`
-comes back with `outcome_side = "no"` and `price = 0.58`.
+**Buying NO at 0.58 and selling YES at 0.42 both place an ask at 0.42.**
+The SDK reports `outcome_side = "no"` and `book_side = "ask"` for both. On a
+full read, `price` is the price of the exposure, 0.58 in this example.
+
+A batch can succeed only in part. Check `BatchOrderError.outcomes` before
+taking further action. After a timeout or lost response, allow for delayed
+reads and reconcile orders and fills. Resubmit only if you establish that
+the first attempt had no effect.
 
 ## Streaming
 

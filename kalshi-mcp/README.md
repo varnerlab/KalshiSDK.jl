@@ -51,28 +51,32 @@ The tools named for a task cover the common jobs. The other endpoints of the Kal
 The `read_endpoint` tool refuses an endpoint that writes, and the `write_endpoint` tool refuses an endpoint that reads. Claude Code and Codex ask you to approve a tool call by the name of the tool, so you can let the assistant use the `read_endpoint` tool freely and still be asked before each call of the `write_endpoint` tool.
 
 ### Long results
-A long table comes back in blocks of at most 300 rows, and fewer when the rows are long. A result that has more rows says so, and the assistant calls the tool again for the next block. Kalshi also returns long lists in pages: a result that has another page holds the cursor of that page, and the assistant passes the cursor back for the next page.
+A long table comes back in blocks of up to 300 rows. For a truncated exchange result, repeat the same query with its `continuation_token`. The token selects the next block of the original response. The server keeps up to eight unfinished pages. If a token expires, discard the partial page and restart the query. For the static `list_endpoints` catalog, use `next_first_row` as `first_row`.
 
-To get a whole table at once, ask the assistant to download it. The `download_data` tool follows every page, saves the table to a CSV file in `kalshi-mcp/downloads/`, and shows the assistant the path of the file and the first 5 rows. To save the files in another folder, set `KALSHI_MCP_DOWNLOADS` to that folder. Git ignores the `kalshi-mcp/downloads/` folder.
+Only the last block of an exchange page can include `next_cursor`. Pass it as `cursor` to start a new page and omit `continuation_token` and `first_row`.
+
+To get a whole table at once, ask the assistant to download it. The `download_data` tool saves a CSV in `kalshi-mcp/downloads/` and previews the first five rows. It reads up to 100 pages by default. Check `complete` before treating the file as the full result. To save the files in another folder, set `KALSHI_MCP_DOWNLOADS` to that folder. Git ignores the `kalshi-mcp/downloads/` folder.
 
 ___
 
 ## Orders and Transfers
 Claude Code and Codex ask you to approve each tool call before it is sent. Read the arguments of a `submit_order`, `cancel_order`, `amend_order`, `decrease_order`, `transfer_between_instances`, or `write_endpoint` call before you approve it: on the production exchange, these calls trade and move real money.
 
-The result of an order tool has two parts. The `receipt` is the answer of the exchange to the request, which holds the order id and little else. The `order` is the order as the exchange shows it in a read that the server makes after the request, with its status, price, and filled and remaining contracts. The exchange can take a moment to show a new order or a cancel, so the server makes up to three reads, half a second apart. When the read fails, the result says that the request was sent and that the order is not verified, so that the order is not sent a second time.
+After an accepted single-order write, `receipt` contains the exchange response and `order` contains the latest read, if available. The server makes up to three reads, half a second apart. It checks an amendment against the price and total count, a decrease against the remaining quantity, and a cancellation against the order status. If the read still fails or disagrees, the result keeps the receipt and reports `sent=true`, `verified=false` and a reason. Check the order again before taking further action.
 
-A request whose answer never arrives, e.g., because the network failed, returns an error that starts with `OUTCOME UNKNOWN`. The exchange may or may not have acted on such a request. The error names the `client_order_id` or the `client_transfer_id` of the request, and tells the assistant how to check before it sends anything again. The server makes that identifier before it sends the request, so that the same request sent twice with the same identifier is one order or one transfer at the exchange.
+A network failure, timeout, HTTP 408 or 5xx can leave the outcome unknown. REST responses have a 30-second timeout by default. Set `readtimeout` to a positive whole number of seconds in the credentials section to change it. The server reports `OUTCOME UNKNOWN` and the relevant identifier for an order or transfer tool.
+
+For orders, check `get_orders` and `get_fills` using the market, subaccount and available identifiers. For transfers, compare `get_transfers` with the balances. Allow for delayed reads and resubmit only after establishing that the first attempt had no effect. Reusing a client order ID can create another order after the first fills, expires or is canceled.
 
 ### Exchange instances
 Kalshi runs its markets on several exchange instances, numbered from `0`. A market trades on one instance, and an order on that market needs funds on that instance. An order without them fails with the error `insufficient_shard_balance`.
 
-The `search_markets` and `get_market` tools show the instance of a market in the `exchange_index` column. The `get_balance` tool shows your balance on each instance. The `transfer_between_instances` tool moves an amount in dollars from one instance to another.
+The `search_markets` and `get_market` tools show the instance of a market in the `exchange_index` column. Supply `ticker` or a nonnegative `exchange_index` to `cancel_order` and `decrease_order` so the request reaches the right instance. The `get_balance` tool shows your balance on each instance. The `transfer_between_instances` tool moves an amount in dollars from one instance to another.
 
 ___
 
 ## Tests
-The tests of the server are in `test/mcp.jl`, and they run with the tests of the package: `julia --project=. -e 'using Pkg; Pkg.test()'`. Every test runs offline, against a server on your computer in place of the exchange.
+Run `julia --project=. -e 'using Pkg; Pkg.test()'` from the repository root. The server tests in `test/mcp.jl`, `test/order_writes.jl` and `test/exchange_reads.jl` use local servers in place of the exchange.
 
 ___
 

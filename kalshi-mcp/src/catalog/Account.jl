@@ -93,13 +93,14 @@ function _add_account_tools!(tools::Array{MyMCPToolModel,1}, endpoints::Abstract
 
     push!(tools, _endpoint_tool(endpoints, "get_fills",
         "Read the fills of the account: one row for each trade of one of its orders, with the order, the market, " *
-        "buy or sell, yes or no, the YES and NO price in dollars, the number of contracts, and whether the order " *
-        "took or made the trade.", "GetFills", _get_fills));
+        "YES and NO prices in dollars, count and is_taker. Your exposure is outcome_side and book_side " *
+        "(yes/bid or no/ask). Legacy action and side can be null. Exposure alone cannot identify a buy or sell.", "GetFills", _get_fills));
 
     push!(tools, _endpoint_tool(endpoints, "get_settlements",
         "Read the settlements of the account: one row for each market that resolved while the account held a " *
-        "position in it. The columns are the fields that Kalshi sends, in the units of Kalshi: a field whose name " *
-        "ends in _dollars is in dollars, and a cost or a revenue without that ending is in cents.",
+        "position in it. fee_cost, yes_total_cost_dollars, no_total_cost_dollars, revenue_dollars and " *
+        "value_dollars are in dollars. Legacy integer revenue is in cents, as is value per YES contract. " *
+        "Both integers round down to whole cents. Use revenue_dollars and value_dollars for precise amounts.",
         "GetSettlements", _get_settlements));
 
     return nothing;

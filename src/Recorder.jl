@@ -280,6 +280,15 @@ function _log_event!(recorder::KalshiRecorder, level::String, event::String, det
     return nothing;
 end
 
+# Count failures before writing the heartbeat, even if the event log is also unavailable -
+function _data_failure!(recorder::KalshiRecorder, operation::String, exception)
+
+    # Every failed write, flush or close can leave a gap in the archive -
+    recorder.counters["write_errors"] += 1;
+    _log_event!(recorder, "error", operation * "_failed", Dict{String,Any}(
+        "message" => sprint(showerror, exception)));
+end
+
 """
     _open_hour!(recorder::KalshiRecorder, stamp::String)
 
@@ -291,13 +300,7 @@ function _open_hour!(recorder::KalshiRecorder, stamp::String)
 
     # close and compress the hour that just ended -
     if (isnothing(recorder.data_io) == false)
-        try
-            close(recorder.data_io);
-        catch exception
-            @warn "Could not close the data file cleanly" exception = exception;
-        end
-        # a rotation must not stall the next hour's messages -
-        _compress!(recorder.data_path; background = true);
+        _close_data_file!(recorder; background = true);
         _log_event!(recorder, "info", "rotated", Dict{String,Any}(
             "closed" => basename(recorder.data_path),
             "messages_total" => recorder.counters["messages"],
@@ -348,9 +351,7 @@ function _record_message!(recorder::KalshiRecorder, event::Dict)
     try
         println(recorder.data_io, JSON.json(record));
     catch exception
-        recorder.counters["write_errors"] += 1;
-        _log_event!(recorder, "error", "write_failed", Dict{String,Any}(
-            "message" => sprint(showerror, exception)));
+        _data_failure!(recorder, "write", exception);
         return nothing;
     end
 
@@ -473,6 +474,7 @@ function _write_heartbeat!(recorder::KalshiRecorder)
         try
             flush(recorder.data_io);
         catch exception
+            _data_failure!(recorder, "flush", exception);
             @warn "Could not flush the data file" exception = exception;
         end
     end
@@ -535,6 +537,7 @@ function _close_data_file!(recorder::KalshiRecorder; background::Bool)
     try
         close(data_io);
     catch exception
+        _data_failure!(recorder, "close", exception);
         @warn "Could not close the data file cleanly" exception = exception;
     end
     _compress!(recorder.data_path; background = background);
@@ -737,6 +740,12 @@ function record!(recorder::KalshiRecorder;
     # registered here does nothing once record! has stopped the recorder itself -
     atexit(() -> _stop_at_exit!(recorder));
 
+    # A reused recorder starts a new run with independent health counters -
+    for key ∈ keys(recorder.counters)
+        recorder.counters[key] = 0;
+    end
+
+    # Open this run's data and event logs -
     recorder.started_at = now(UTC);
     recorder.running = true;
     recorder.events_io = open(recorder.events_path, "a");

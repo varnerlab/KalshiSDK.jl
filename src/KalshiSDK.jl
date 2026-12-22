@@ -49,7 +49,7 @@ module KalshiSDK
     export AbstractKalshiOrderModel
 
     # the errors, and the order that the trading verbs return -
-    export KalshiError, KalshiSequenceError, Order
+    export KalshiError, KalshiSequenceError, Order, OrderFailure, BatchOrderError
 
     # the order models -
     export MyKalshiLimitOrderModel, MyKalshiMarketOrderModel

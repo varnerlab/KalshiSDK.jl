@@ -121,6 +121,8 @@ function _orders_dataframe(records::Array{Any,1})::DataFrame
         created_time = Union{Missing,DateTime}[o.created_time for o ∈ orders],
         last_update_time = Union{Missing,DateTime}[o.last_update_time for o ∈ orders],
         expiration_time = Union{Missing,DateTime}[o.expiration_time for o ∈ orders],
+        subaccount = Union{Missing,Int64}[something(o.subaccount, missing) for o ∈ orders],
+        exchange_index = Union{Missing,Int64}[something(o.exchange_index, missing) for o ∈ orders],
     );
 end
 
@@ -464,8 +466,9 @@ returns the same records.
 ### Returns
 - `DataFrame`: one row per trade, in the order of the response. The columns are
   `trade_id`, `ticker`, `created_time`, `yes_price`, `no_price`, `count`,
-  `taker_side`, and `is_block_trade`. The two price columns are in dollars, and
-  `taker_side` names the side that crossed the spread.
+  `taker_side`, `is_block_trade`, `taker_outcome_side` and `taker_book_side`.
+  Prices are in dollars. The last two columns describe the taker's exposure
+  (YES/bid or NO/ask). The legacy `taker_side` is missing if omitted.
 """
 function process_trades_response_dataframe(model::Type{T},
     response::String)::DataFrame where T <: AbstractKalshiEndpointModel
@@ -477,6 +480,8 @@ function process_trades_response_dataframe(model::Type{T},
     no_prices = Array{Union{Missing,Float64},1}();
     counts = Array{Union{Missing,Float64},1}();
     taker_sides = Array{Union{Missing,String},1}();
+    taker_outcomes = Union{Missing,String}[];
+    taker_books = Union{Missing,String}[];
     block_flags = Array{Union{Missing,Bool},1}();
 
     response_dict = JSON.parse(response);
@@ -492,13 +497,19 @@ function process_trades_response_dataframe(model::Type{T},
         push!(yes_prices, _dollars_from(trade, "yes_price", "yes_price_dollars"));
         push!(no_prices, _dollars_from(trade, "no_price", "no_price_dollars"));
         push!(counts, _count_from(trade, "count", "count_fp"));
+
+        # Keep the original taker_side alongside the current direction fields -
+        outcome, book = _direction(trade; taker = true);
+        push!(taker_outcomes, outcome);
+        push!(taker_books, book);
         push!(taker_sides, _as_string(_field(trade, "taker_side")));
         push!(block_flags, _as_bool(_field(trade, "is_block_trade")));
     end
 
     return DataFrame(trade_id = trade_ids, ticker = tickers, created_time = created_times,
         yes_price = yes_prices, no_price = no_prices, count = counts,
-        taker_side = taker_sides, is_block_trade = block_flags);
+        taker_side = taker_sides, is_block_trade = block_flags,
+        taker_outcome_side = taker_outcomes, taker_book_side = taker_books);
 end
 
 """
@@ -737,7 +748,7 @@ order endpoint.
 - `response::String`: the JSON response body.
 
 ### Returns
-- `DataFrame`: one row per order. The twenty columns are the twenty fields of an [`Order`](@ref), under the same names and in the same order:
+- `DataFrame`: one row per order. The columns describe an [`Order`](@ref).
     - `order_id`, `client_order_id`, `ticker`: the identifiers and the market.
     - `outcome_side`, `book_side`: the contract the order is positioned for, `"yes"` or `"no"`, and the side of the YES book the order sits on, `"bid"` or `"ask"`.
     - `order_type`, `status`: e.g. `"limit"` and `"resting"`.
@@ -745,8 +756,10 @@ order endpoint.
     - `yes_price`, `no_price`, `price`: prices in dollars. The `price` column is the price of the `outcome_side` contract.
     - `taker_fill_cost`, `maker_fill_cost`, `taker_fees`, `maker_fees`: dollars.
     - `created_time`, `last_update_time`, `expiration_time`: `DateTime` values in UTC.
+    - `subaccount`, `exchange_index`: account and exchange shard for routing.
 
-  A value the exchange did not send is `missing`.
+  Unknown values are `missing`. Either price determines its complement,
+  and either direction field determines the other.
 """
 function process_orders_response_dataframe(model::Type{T},
     response::String)::DataFrame where T <: AbstractKalshiEndpointModel
@@ -781,8 +794,10 @@ own orders means summing fills rather than counting orders.
 
 ### Returns
 - `DataFrame`: one row per fill, with the columns `trade_id`, `order_id`,
-  `ticker`, `action`, `side`, `count`, `yes_price`, `no_price`, `is_taker`, and
-  `created_time`. The price columns are in dollars.
+  `ticker`, `action`, `side`, `count`, `yes_price`, `no_price`, `is_taker`,
+  `created_time`, `outcome_side` and `book_side`. Prices are in dollars.
+  Direction gives your exposure (YES/bid or NO/ask). Legacy `action` and
+  `side` are present only when the exchange supplies them.
 """
 function process_fills_response_dataframe(model::Type{T},
     response::String)::DataFrame where T <: AbstractKalshiEndpointModel
@@ -791,6 +806,8 @@ function process_fills_response_dataframe(model::Type{T},
     order_ids = Array{Union{Missing,String},1}();
     tickers = Array{Union{Missing,String},1}();
     actions = Array{Union{Missing,String},1}();
+    outcomes = Union{Missing,String}[];
+    books = Union{Missing,String}[];
     sides = Array{Union{Missing,String},1}();
     counts = Array{Union{Missing,Float64},1}();
     yes_prices = Array{Union{Missing,Float64},1}();
@@ -808,6 +825,11 @@ function process_fills_response_dataframe(model::Type{T},
         push!(trade_ids, _as_string(_field(fill, "trade_id")));
         push!(order_ids, _as_string(_field(fill, "order_id")));
         push!(tickers, _as_string(_field(fill, "ticker")));
+
+        # Exposure alone cannot distinguish a buy of NO from a sale of YES -
+        outcome, book = _direction(fill);
+        push!(outcomes, outcome);
+        push!(books, book);
         push!(actions, _as_string(_field(fill, "action")));
         push!(sides, _as_string(_field(fill, "side")));
         push!(counts, _count_from(fill, "count", "count_fp"));
@@ -819,7 +841,7 @@ function process_fills_response_dataframe(model::Type{T},
 
     return DataFrame(trade_id = trade_ids, order_id = order_ids, ticker = tickers,
         action = actions, side = sides, count = counts, yes_price = yes_prices,
-        no_price = no_prices, is_taker = taker_flags, created_time = created_times);
+        no_price = no_prices, is_taker = taker_flags, created_time = created_times, outcome_side = outcomes, book_side = books);
 end
 
 """

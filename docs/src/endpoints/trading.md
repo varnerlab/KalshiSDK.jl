@@ -2,7 +2,7 @@
 
 These models read, place, change, and cancel orders, and manage order groups. An order group is a set of orders that share a limit on the contracts matched over a short window. The write endpoints for orders place orders that spend money.
 
-You rarely build the write models yourself: [`submit`](@ref), [`amend`](@ref), [`decrease`](@ref), [`cancel`](@ref), and [`cancelall`](@ref) build them for you and return an [`Order`](@ref). The [Trading](../api/trading.md) page covers the verbs.
+The [trading verbs](../api/trading.md) build these models for you. A single-order write returns an [`Order`](@ref) with its receipt. A batch submission returns a vector of orders on success and raises [`BatchOrderError`](@ref) if any entry fails. [`cancelall`](@ref) returns a table.
 
 Every example on this page assumes `using KalshiSDK` and a client:
 

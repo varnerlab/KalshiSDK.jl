@@ -12,11 +12,6 @@ module KalshiMCP
     export configuration_path, load_server_configuration
     export process_message, serve, build_kalshi_server
 
-    # The server reads three things from the SDK that the SDK does not export: KalshiSDK._http_method(...) and
-    # KalshiSDK._is_paginated(...), which tell whether an endpoint writes and whether it returns pages, and
-    # KalshiSDK._fixed_point_dollars(...), which writes a price as Kalshi reads it. The tests in test/mcp.jl
-    # call all three, so a change to one of them shows up there -
-
     # load my codes. The Kalshi calls go through the KalshiSDK package -
     include("Types.jl")     # the MCP tool and server models
     include("Factory.jl")   # build(...) for tools and servers

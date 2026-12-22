@@ -2,7 +2,7 @@
 # KalshiSDK | the trading verbs
 # =============================================================================
 # submit, amend, decrease, cancel, and cancelall. Each builds the write model
-# its endpoint needs, sends it through api, and returns an Order.
+# its endpoint needs and sends it through api.
 #
 # These verbs place orders, and an order spends money. A read-only API key
 # cannot drive any of them, which is the cheapest way to make an accidental
@@ -273,6 +273,29 @@ function _legacy_outcome_side(record::Dict)::Union{Missing,String}
     return side;
 end
 
+# Read exposure from the current fields first, then from the legacy representation -
+function _direction(record::Dict; taker::Bool = false, fallback = missing)
+
+    # A public trade describes the taker. Private orders and fills describe the account -
+    prefix = taker ? "taker_" : "";
+    outcome = _as_string(_field(record, prefix * "outcome_side"));
+    book = _as_string(_field(record, prefix * "book_side"));
+
+    # Use legacy fields only when neither current field supplies the direction -
+    if ismissing(outcome) && ismissing(book)
+        outcome = taker ? _as_string(_field(record, "taker_side")) : _legacy_outcome_side(record);
+        book = ismissing(outcome) ? fallback : missing;
+    end
+
+    # The YES book expresses YES exposure as a bid and NO exposure as an ask -
+    if ismissing(outcome) && !ismissing(book)
+        outcome = book == "ask" ? "no" : "yes";
+    elseif ismissing(book) && !ismissing(outcome)
+        book = outcome == "no" ? "ask" : "bid";
+    end
+    return (outcome, book);
+end
+
 """
     _order_from(record::Dict) -> Order
 
@@ -285,38 +308,22 @@ gives the other, and a record that carries only one of the two has the other
 derived. A legacy record carries neither, and
 [`_legacy_outcome_side`](@ref) reads the deprecated `side` and `action`.
 
-Both prices come back on a V2 record. When only one does, the other is one
+A full record can include both prices. When only one is present, the other is one
 minus it, because the two contracts of a market split a dollar.
 """
-function _order_from(record::Dict)::Order
+function _order_from(record::Dict; order_id = "", client_order_id = missing, ticker = missing,
+    book_side = missing, subaccount = nothing, exchange_index = nothing)::Order
 
-    # an order with no identifier is reported with an empty one, because the
-    # field of the Order is a String -
-    order_id = _as_string(_field(record, "order_id"));
-    if (ismissing(order_id) == true)
-        order_id = "";
-    end
+    # Carry forward identifiers and routing only where the receipt has no value -
+    order_id = _as_string(_field(record, "order_id", order_id));
+    client_order_id = _as_string(_field(record, "client_order_id", client_order_id));
+    ticker = _as_string(_field(record, "ticker", ticker));
+    outcome_side, book_side = _direction(record; fallback = book_side);
+    account = _field(record, "subaccount_number", _field(record, "subaccount"));
+    subaccount = coalesce(_as_int(account), subaccount);
+    exchange_index = coalesce(_as_int(_field(record, "exchange_index")), exchange_index);
 
-    # the two readings of where the order sits. Each one fills in for the other -
-    outcome_side = _as_string(_field(record, "outcome_side"));
-    book_side = _as_string(_field(record, "book_side"));
-
-    if (ismissing(outcome_side) == true && ismissing(book_side) == false)
-        outcome_side = "yes";
-        if (book_side == "ask")
-            outcome_side = "no";
-        end
-    end
-    if (ismissing(outcome_side) == true)
-        outcome_side = _legacy_outcome_side(record);
-    end
-    if (ismissing(book_side) == true && ismissing(outcome_side) == false)
-        book_side = "bid";
-        if (outcome_side == "no")
-            book_side = "ask";
-        end
-    end
-
+    # Only the exchange can establish price, counts, and status -
     yes_price = _dollars_from(record, "yes_price", "yes_price_dollars");
     no_price = _dollars_from(record, "no_price", "no_price_dollars");
 
@@ -334,11 +341,7 @@ function _order_from(record::Dict)::Order
         price = no_price;
     end
 
-    # the rest of the fields, each under the name of the field it fills. Order
-    # takes its twenty fields by position, in the order of this list, so the
-    # names are what make the call that follows checkable -
-    client_order_id = _as_string(_field(record, "client_order_id"));
-    ticker = _as_string(_field(record, "ticker"));
+    # Read execution state and costs without substituting the requested terms -
     order_type = _as_string(_field(record, "type"));
     status = _as_string(_field(record, "status"));
     initial_count = _count_from(record, "count", "initial_count_fp");
@@ -355,7 +358,7 @@ function _order_from(record::Dict)::Order
     return Order(order_id, client_order_id, ticker, outcome_side, book_side, order_type,
         status, initial_count, fill_count, remaining_count, yes_price, no_price, price,
         taker_fill_cost, maker_fill_cost, taker_fees, maker_fees, created_time,
-        last_update_time, expiration_time);
+        last_update_time, expiration_time, subaccount, exchange_index, record);
 end
 
 """
@@ -364,8 +367,9 @@ end
 The handler the trading verbs pass to [`api`](@ref). An order endpoint wraps its
 record, e.g. `{"order": {...}}`, and this unwraps it into an [`Order`](@ref).
 """
-function _order_handler(model::Type, response::String)::Order
+function _order_handler(model::Type, response::String; context...)::Order
 
+    # unwrap full orders and accept direct V2 receipts -
     payload = JSON.parse(response);
 
     record = _nested(payload, "order");
@@ -373,26 +377,106 @@ function _order_handler(model::Type, response::String)::Order
         record = _unwrap_single_object(payload);
     end
 
-    return _order_from(record);
+    return _order_from(record; context...);
 end
 
-"""
-    _orders_handler(model::Type, response::String) -> Vector{Order}
+# The create endpoint accepts a YES book side and may return only identifiers and counts -
+function _create_context(entry::Dict)
 
-The handler for the batch endpoints, which return an array of order records.
-"""
-function _orders_handler(model::Type, response::String)::Vector{Order}
+    # Keep the exact values sent even if the caller changes the model during the request -
+    return (ticker = entry["ticker"], book_side = entry["side"],
+        client_order_id = get(entry, "client_order_id", missing),
+        subaccount = get(entry, "subaccount", nothing), exchange_index = get(entry, "exchange_index", nothing));
+end
 
-    payload = JSON.parse(response);
+# A batch can report an uncertain outcome on one entry even when HTTP returned 201 -
+function _unknown_order_code(code)::Bool
 
-    orders = Order[];
-    for record ∈ _records(payload, "orders")
-        if (isa(record, Dict) == true)
-            push!(orders, _order_from(record));
+    # Both server failures and timeouts can occur after the exchange processed the order -
+    return code in ("context_canceled", "context_cancelled", "context_deadline_exceeded", "deadline_exceeded",
+        "internal_server_error", "internal_error", "order_in_progress") ||
+        occursin("timeout", string(code)) || endswith(string(code), "unavailable");
+end
+
+# Parse every entry before reporting any failure, keeping the exchange's request order -
+function _orders_handler(response::String, entries::AbstractVector)::Vector{Order}
+
+    # A missing receipt cannot confirm that an order was rejected -
+    records = _records(JSON.parse(response), "orders");
+    outcomes = Union{Order,OrderFailure}[];
+    for (index, entry) ∈ enumerate(entries)
+
+        # Match by position because the client identifier is optional -
+        record = index <= length(records) && records[index] isa Dict ? records[index] : Dict{String,Any}();
+        context = _create_context(entry);
+        error = get(record, "error", nothing);
+
+        # A successful receipt has an exchange order identifier -
+        order_id = get(record, "order_id", nothing);
+        if isnothing(error) && order_id isa String && !isempty(order_id)
+            push!(outcomes, _order_from(record; context...));
+            continue;
         end
+
+        # Preserve the whole error object including exchange-specific details -
+        details = error isa Dict ? error : Dict{String,Any}("message" => "No usable order receipt", "details" => record);
+        code = get(details, "code", nothing);
+        unknown = isnothing(code) || _unknown_order_code(code);
+        client_id = _as_string(_field(record, "client_order_id", context.client_order_id));
+        push!(outcomes, OrderFailure(client_id, details, unknown));
     end
 
-    return orders;
+    # Keep the successful return type for existing callers -
+    if any(entry -> entry isa OrderFailure, outcomes)
+        throw(BatchOrderError(outcomes));
+    end
+    return convert(Vector{Order}, outcomes);
+end
+
+# Apply explicit routing to the JSON body only when the caller provided it -
+function _set_route!(payload::Dict, subaccount, exchange_index)
+
+    # Zero is an explicit primary account or shard -
+    _assert_at_least(subaccount, 0, "subaccount", "order");
+    _assert_at_least(exchange_index, -1, "exchange_index", "order");
+
+    # A missing subaccount leaves the key's default in effect -
+    if !isnothing(subaccount)
+        payload["subaccount"] = subaccount;
+    end
+
+    # An omitted index lets the exchange route by ticker -
+    if !isnothing(exchange_index)
+        payload["exchange_index"] = exchange_index;
+    end
+    return payload;
+end
+
+# Resolve the fields shared by cancel and decrease without silently routing to shard zero -
+function _order_route(order, market_ticker, subaccount, exchange_index)
+
+    # An explicit ticker requests automatic routing unless an index was also supplied -
+    if order isa Order
+
+        # Carry the placement account and route across compact receipts -
+        if isnothing(market_ticker)
+            market_ticker = coalesce(order.ticker, nothing);
+            exchange_index = isnothing(exchange_index) ? order.exchange_index : exchange_index;
+        end
+        subaccount = isnothing(subaccount) ? order.subaccount : subaccount;
+    end
+
+    return (market_ticker, subaccount, exchange_index);
+end
+
+# Keep the prior direction for an operation that does not change it -
+function _followup_context(order, ticker, subaccount, exchange_index)
+
+    # An ID-only call has no previous client identifier or book side -
+    return (order_id = _order_id_of(order), ticker = something(ticker, missing),
+        client_order_id = order isa Order ? order.client_order_id : missing,
+        book_side = order isa Order ? order.book_side : missing,
+        subaccount = subaccount, exchange_index = exchange_index);
 end
 
 """
@@ -439,21 +523,26 @@ end
 """
     _amend(client::KalshiClient, order_id::String, ticker::String, action::String,
         side::String, price::Float64, count::Float64,
-        subaccount::Union{Nothing,Int64}) -> Order
+        subaccount::Union{Nothing,Int64}, exchange_index::Union{Nothing,Int64}, client_order_id = missing) -> Order
 
 Send an `AmendOrderV2Request`. Both [`amend`](@ref) methods come through here,
 and [`_amend_payload`](@ref) builds the body of the request.
 """
 function _amend(client::KalshiClient, order_id::String, ticker::String, action::String,
     side::String, price::Float64, count::Float64,
-    subaccount::Union{Nothing,Int64})::Order
+    subaccount::Union{Nothing,Int64}, exchange_index::Union{Nothing,Int64}, client_order_id = missing)::Order
 
+    # Amend puts the account in the query and the exchange index in the body -
     payload = _amend_payload(ticker, action, side, price, count);
+    _set_route!(payload, nothing, exchange_index);
 
     model = build(MyKalshiAmendOrderEndpointModel, (order_id = order_id,
         subaccount = subaccount, payload = payload));
 
-    return api(client, model; handler = _order_handler);
+    # Preserve the normalized side when the response omits it -
+    context = (order_id = order_id, client_order_id = client_order_id, ticker = ticker,
+        book_side = payload["side"], subaccount = subaccount, exchange_index = exchange_index);
+    return api(client, model; handler = (type, body) -> _order_handler(type, body; context...));
 end
 
 # --- PRIVATE METHODS ABOVE HERE ------------------------------------------------------------------------------- #
@@ -461,7 +550,7 @@ end
 # --- PUBLIC METHODS BELOW HERE -------------------------------------------------------------------------------- #
 """
     submit(client::KalshiClient, order::AbstractKalshiOrderModel;
-        subaccount::Union{Nothing,Int64} = nothing) -> Order
+        subaccount = nothing, exchange_index = nothing, exit_trigger = nothing) -> Order
 
 Place one order and return it as the exchange reports it.
 
@@ -482,75 +571,68 @@ package translates in exactly one place:
 | buy NO at P | `ask` | 1 - P |
 | sell NO at P | `bid` | 1 - P |
 
-So buying NO at `0.58` and selling YES at `0.42` are the same order, and the
-exchange cannot tell them apart. The returned [`Order`](@ref) reports both
-readings: `outcome_side` is the contract you are positioned for, `book_side` is
-where the order sits on the YES book, and `price` is the price of the
-`outcome_side` contract.
-
-A sell comes back restated as the buy of the other contract. An order placed as
-sell YES at `0.42` returns with `outcome_side = "no"`, `book_side = "ask"`,
-`yes_price = 0.42`, and `price = 0.58`.
+Buying NO at `0.58` and selling YES at `0.42` both give
+`outcome_side = "no"` and `book_side = "ask"`. A full order read reports
+`yes_price = 0.42` and `price = 0.58`. A compact receipt may omit both prices.
 
 ### Arguments
 - `client::KalshiClient`: the client that holds the credentials and the host.
 - `order::AbstractKalshiOrderModel`: the order. See [`MyKalshiLimitOrderModel`](@ref) and [`MyKalshiMarketOrderModel`](@ref).
 - `subaccount::Union{Nothing,Int64}`: the subaccount to trade in, when your account has more than one.
+- `exchange_index::Union{Nothing,Int64}`: an explicit exchange shard. Omit to route by ticker.
 - `exit_trigger::Union{Nothing,AbstractDict}`: a take-profit and stop-loss bracket to attach to the order, as a dictionary with the key `"take_profit_price"`, the key `"stop_loss_price"`, or both. Each price is a YES price in dollars written as text, e.g. `"0.8000"`. An order with a bracket goes to the `POST /portfolio/events/orders/with_exit_trigger` endpoint. Leave the keyword out for an order with no bracket.
 
 ### Returns
-- `Order`: the order as the exchange accepted it, with its `order_id` and its `status`.
+- `Order`: the receipt with routing context. Read the order to get its current status.
 
 ### Throws
-- `KalshiError`: when the exchange refuses the order, e.g. for insufficient balance or a closed market.
+- `KalshiError`: when the request returns an unsuccessful HTTP status. For 408 or 5xx, allow for delayed reads and reconcile orders and fills before resubmitting.
 - `ArgumentError`: when a field of the order was changed to a value the `build` method would have refused, when a price needs more than four decimal places, or when a count is finer than a hundredth of a contract.
 
 ### Example
 ```julia
 client = load_client();
 
-# a limit order well below the market, so it rests rather than filling
+# On demo, check the current book before choosing the limit price.
 order = submit(client, build(MyKalshiLimitOrderModel, (ticker = "KXBTCD-26DEC31-T100000",
     action = "buy", side = "yes", count = 1.0, price = 0.05)));
 
+# Cancel the order if it is still resting.
 cancel(client, order);
 
-# the same order with a bracket: sell when the YES price reaches 0.80 or 0.02
+# Submit a separate order with take-profit and stop-loss prices.
 order = submit(client, build(MyKalshiLimitOrderModel, (ticker = "KXBTCD-26DEC31-T100000",
     action = "buy", side = "yes", count = 1.0, price = 0.05));
     exit_trigger = Dict("take_profit_price" => "0.8000", "stop_loss_price" => "0.0200"));
 ```
 """
 function submit(client::KalshiClient, order::AbstractKalshiOrderModel;
-    subaccount::Union{Nothing,Int64} = nothing,
+    subaccount::Union{Nothing,Int64} = nothing, exchange_index::Union{Nothing,Int64} = nothing,
     exit_trigger::Union{Nothing,AbstractDict} = nothing)::Order
 
-    payload = _order_payload(order);
-    if (isnothing(subaccount) == false)
-        payload["subaccount"] = subaccount;
-    end
+    # Build the same order body for both create endpoints -
+    payload = _set_route!(_order_payload(order), subaccount, exchange_index);
+    endpoint = MyKalshiCreateOrderEndpointModel;
 
-    # an order with a take-profit and stop-loss bracket goes to its own endpoint,
-    # with the bracket in the body beside the order -
-    if (isnothing(exit_trigger) == false)
+    # An attached exit trigger uses its own endpoint -
+    if !isnothing(exit_trigger)
         payload["exit_trigger"] = exit_trigger;
-        bracket_model = build(MyKalshiCreateOrderWithExitTriggerEndpointModel, (payload = payload,));
-
-        return api(client, bracket_model; handler = _order_handler);
+        endpoint = MyKalshiCreateOrderWithExitTriggerEndpointModel;
     end
 
-    model = build(MyKalshiCreateOrderEndpointModel, (payload = payload,));
-
-    return api(client, model; handler = _order_handler);
+    # Merge only identifiers and routing into the returned order -
+    model = build(endpoint, (payload = payload,));
+    context = _create_context(payload);
+    return api(client, model; handler = (type, body) -> _order_handler(type, body; context...));
 end
 
 """
     submit(client::KalshiClient, orders::AbstractVector{<:AbstractKalshiOrderModel};
-        subaccount::Union{Nothing,Int64} = nothing) -> Vector{Order}
+        subaccount::Union{Nothing,Int64} = nothing, exchange_index::Union{Nothing,Int64} = nothing) -> Vector{Order}
 
-Place several orders in one request and return them as the exchange reports
-them. One request rather than several means the orders arrive together, which
-matters when they are two legs of the same idea.
+Kalshi processes the orders individually in input order. A batch can succeed
+only in part, even with HTTP 201. Inspect every outcome before acting on a
+failure. Never repeat the entire batch to recover a single entry.
 
 **This spends money.** See the single order method above.
 
@@ -558,58 +640,66 @@ matters when they are two legs of the same idea.
 - `client::KalshiClient`: the client that holds the credentials and the host.
 - `orders::AbstractVector{<:AbstractKalshiOrderModel}`: the orders.
 - `subaccount::Union{Nothing,Int64}`: the subaccount to trade in, when your account has more than one.
+- `exchange_index::Union{Nothing,Int64}`: an explicit exchange shard. Omit to route by ticker.
 
 ### Returns
 - `Vector{Order}`: one order per order sent, in the order they were sent.
 
 ### Throws
-- `KalshiError`: when the exchange refuses the batch.
+- [`BatchOrderError`](@ref): at least one entry failed or has an unknown outcome. Its `outcomes` vector retains every successful receipt and every [`OrderFailure`](@ref).
+- `KalshiError`: the batch request returned a non-success status.
 - `ArgumentError`: when `orders` is empty, when a price needs more than four decimal places, or when a count is finer than a hundredth of a contract.
 """
 function submit(client::KalshiClient, orders::AbstractVector{<:AbstractKalshiOrderModel};
-    subaccount::Union{Nothing,Int64} = nothing)::Vector{Order}
+    subaccount::Union{Nothing,Int64} = nothing, exchange_index::Union{Nothing,Int64} = nothing)::Vector{Order}
 
+    # reject an empty batch before signing -
     if (isempty(orders) == true)
         throw(ArgumentError("submit was given no orders to place."));
     end
 
-    payload = Dict{String,Any}("orders" => [_order_payload(o) for o ∈ orders]);
-    if (isnothing(subaccount) == false)
-        payload["subaccount"] = subaccount;
-    end
-
+    # The wrapper contains only orders. Each entry carries its own account and route -
+    entries = [_set_route!(_order_payload(order), subaccount, exchange_index) for order ∈ orders];
+    payload = Dict{String,Any}("orders" => entries);
     model = build(MyKalshiBatchCreateOrdersEndpointModel, (payload = payload,));
 
-    return api(client, model; handler = _orders_handler);
+    # Process all outcomes from this single submission -
+    return api(client, model; handler = (type, body) -> _orders_handler(body, entries));
 end
 
 """
     cancel(client::KalshiClient, order::Union{Order,AbstractString};
         market_ticker::Union{Nothing,String} = nothing,
-        subaccount::Union{Nothing,Int64} = nothing) -> Order
+        subaccount::Union{Nothing,Int64} = nothing, exchange_index::Union{Nothing,Int64} = nothing) -> Order
 
 Cancel one resting order. Takes an [`Order`](@ref) or an order identifier.
 
 ### Arguments
 - `client::KalshiClient`: the client that holds the credentials and the host.
 - `order::Union{Order,AbstractString}`: the order, or its identifier.
-- `market_ticker::Union{Nothing,String}`: the market of the order, which the exchange uses to find it faster.
-- `subaccount::Union{Nothing,Int64}`: the subaccount of the order, when your account has more than one.
+- `market_ticker::Union{Nothing,String}`: market for automatic routing. With a bare ID, supply this or a nonnegative `exchange_index`.
+- `subaccount::Union{Nothing,Int64}`: subaccount to use. Defaults to the account on the order when available.
+- `exchange_index::Union{Nothing,Int64}`: exchange shard. Defaults to the saved route or automatic routing by ticker.
 
 ### Returns
-- `Order`: the order as it stands after the cancel, with its remaining count.
+- `Order`: the cancellation receipt with routing context.
 
 ### Throws
-- `KalshiError`: when the order does not exist, or has already filled or been cancelled.
+- `ArgumentError`: when the request lacks a market ticker or explicit shard.
+- `KalshiError`: when the exchange refuses the cancellation. A 404 can also indicate the wrong subaccount or shard.
 """
 function cancel(client::KalshiClient, order::Union{Order,AbstractString};
     market_ticker::Union{Nothing,String} = nothing,
-    subaccount::Union{Nothing,Int64} = nothing)::Order
+    subaccount::Union{Nothing,Int64} = nothing, exchange_index::Union{Nothing,Int64} = nothing)::Order
 
+    # The DELETE request carries all routing information in the query -
+    ticker, account, index = _order_route(order, market_ticker, subaccount, exchange_index);
     model = build(MyKalshiCancelOrderEndpointModel, (order_id = _order_id_of(order),
-        market_ticker = market_ticker, subaccount = subaccount));
+        market_ticker = ticker, subaccount = account, exchange_index = index));
 
-    return api(client, model; handler = _order_handler);
+    # A cancellation receipt can omit the market and direction -
+    context = _followup_context(order, ticker, account, index);
+    return api(client, model; handler = (type, body) -> _order_handler(type, body; context...));
 end
 
 """
@@ -641,33 +731,25 @@ end
 
 """
     amend(client::KalshiClient, order::Order; price::Float64, count::Float64,
-        subaccount::Union{Nothing,Int64} = nothing) -> Order
+        subaccount::Union{Nothing,Int64} = nothing, exchange_index::Union{Nothing,Int64} = nothing) -> Order
 
 Change the price and the size of a resting order, given the order itself.
 
-**An amend replaces all four of ticker, side, price and count.** There is no
-request that changes the price alone, so both `price` and `count` are required:
-leaving `count` out would not hold the size, it would have no shape to send. The
-ticker and the side come off the `order`, which is why this method needs only
-the two.
-
-An amend cannot move an order between YES and NO. To change which contract you
-hold, cancel and place a new order.
-
-An amend that raises the size, or improves the price, loses the order's place in
-the queue, because the exchange treats it as a new order at that price. An
-amend that only lowers the size keeps the place. [`decrease`](@ref) is the verb
-for the second case, and it says so in its name.
+The SDK takes the ticker and direction from the order. Provide the price
+for its `outcome_side` and the new total count, including contracts already
+filled. Changing the price or increasing the size can cost the order its
+place in the queue. Use [`decrease`](@ref) to reduce only the resting size.
 
 ### Arguments
 - `client::KalshiClient`: the client that holds the credentials and the host.
 - `order::Order`: the order to amend, as [`submit`](@ref) returned it.
 - `price::Float64`: the new price in dollars, for the contract the order is positioned for. Required.
-- `count::Float64`: the new number of contracts. Required.
-- `subaccount::Union{Nothing,Int64}`: the subaccount of the order, when your account has more than one.
+- `count::Float64`: total contracts including those already filled. Required.
+- `subaccount::Union{Nothing,Int64}`: subaccount to use. Defaults to the account on the order when available.
+- `exchange_index::Union{Nothing,Int64}`: exchange shard. Defaults to the saved route or automatic routing by ticker.
 
 ### Returns
-- `Order`: the order as it stands after the amend.
+- `Order`: the amendment receipt with routing context.
 
 ### Throws
 - `UndefKeywordError`: when `price` or `count` is left out.
@@ -684,7 +766,7 @@ order = amend(client, order; price = 0.28, count = 10.0);
 ```
 """
 function amend(client::KalshiClient, order::Order; price::Float64, count::Float64,
-    subaccount::Union{Nothing,Int64} = nothing)::Order
+    subaccount::Union{Nothing,Int64} = nothing, exchange_index::Union{Nothing,Int64} = nothing)::Order
 
     if (ismissing(order.ticker) == true)
         throw(ArgumentError("amend needs the ticker of the order, and this Order " *
@@ -699,22 +781,19 @@ function amend(client::KalshiClient, order::Order; price::Float64, count::Float6
     # "buy" of outcome_side puts the amended order on the book side the order
     # already has, and reads price as the price of that same contract -
     return _amend(client, _order_id_of(order), order.ticker, "buy", order.outcome_side,
-        price, count, subaccount);
+        price, count, isnothing(subaccount) ? order.subaccount : subaccount,
+        isnothing(exchange_index) ? order.exchange_index : exchange_index, order.client_order_id);
 end
 
 """
     amend(client::KalshiClient, order_id::AbstractString; ticker::String,
         action::String, side::String, price::Float64, count::Float64,
-        subaccount::Union{Nothing,Int64} = nothing) -> Order
+        subaccount::Union{Nothing,Int64} = nothing, exchange_index::Union{Nothing,Int64} = nothing) -> Order
 
 Change the price and the size of a resting order, given its identifier.
 
-**An amend replaces all four of ticker, side, price and count**, and an order id
-carries none of them, so all five keywords are required here. The method above
-takes an [`Order`](@ref) and reads the ticker and the side off it instead.
-
-An amend cannot move an order between YES and NO: the `action` and `side` you
-pass must describe the order as it was placed.
+An order ID alone carries no market or direction. Supply the original ticker,
+action and side, together with the new price and total count.
 
 ### Arguments
 - `client::KalshiClient`: the client that holds the credentials and the host.
@@ -723,11 +802,12 @@ pass must describe the order as it was placed.
 - `action::String`: `"buy"` or `"sell"`, as the order was placed. Required.
 - `side::String`: `"yes"` or `"no"`, as the order was placed. Required.
 - `price::Float64`: the new price in dollars, for the contract named by `side`. Required.
-- `count::Float64`: the new number of contracts. Required.
-- `subaccount::Union{Nothing,Int64}`: the subaccount of the order, when your account has more than one.
+- `count::Float64`: total contracts including those already filled. Required.
+- `subaccount::Union{Nothing,Int64}`: subaccount to use. Omit for the API key’s default account.
+- `exchange_index::Union{Nothing,Int64}`: exchange shard. Omit to route by ticker.
 
 ### Returns
-- `Order`: the order as it stands after the amend.
+- `Order`: the amendment receipt with routing context.
 
 ### Throws
 - `UndefKeywordError`: when any of the five required keywords is left out.
@@ -736,9 +816,9 @@ pass must describe the order as it was placed.
 """
 function amend(client::KalshiClient, order_id::AbstractString; ticker::String,
     action::String, side::String, price::Float64, count::Float64,
-    subaccount::Union{Nothing,Int64} = nothing)::Order
+    subaccount::Union{Nothing,Int64} = nothing, exchange_index::Union{Nothing,Int64} = nothing)::Order
 
-    return _amend(client, String(order_id), ticker, action, side, price, count, subaccount);
+    return _amend(client, String(order_id), ticker, action, side, price, count, subaccount, exchange_index);
 end
 
 """
@@ -746,7 +826,7 @@ end
         reduce_by::Union{Nothing,Float64} = nothing,
         reduce_to::Union{Nothing,Float64} = nothing,
         market_ticker::Union{Nothing,String} = nothing,
-        subaccount::Union{Nothing,Int64} = nothing) -> Order
+        subaccount::Union{Nothing,Int64} = nothing, exchange_index::Union{Nothing,Int64} = nothing) -> Order
 
 Reduce the remaining size of a resting order, keeping its place in the queue.
 
@@ -761,14 +841,15 @@ question, and naming neither is not a decrease.
 - `order::Union{Order,AbstractString}`: the order, or its identifier.
 - `reduce_by::Union{Nothing,Float64}`: the number of contracts to take off the order.
 - `reduce_to::Union{Nothing,Float64}`: the number of contracts to leave on the order.
-- `market_ticker::Union{Nothing,String}`: the market of the order, which the exchange uses to find it faster. Taken from the `order` when one was given.
-- `subaccount::Union{Nothing,Int64}`: the subaccount of the order, when your account has more than one.
+- `market_ticker::Union{Nothing,String}`: market for automatic routing. With a bare ID, supply this or a nonnegative `exchange_index`.
+- `subaccount::Union{Nothing,Int64}`: subaccount to use. Defaults to the account on the order when available.
+- `exchange_index::Union{Nothing,Int64}`: exchange shard. Defaults to the saved route or automatic routing by ticker.
 
 ### Returns
-- `Order`: the order as it stands after the decrease.
+- `Order`: the decrease receipt with routing context.
 
 ### Throws
-- `ArgumentError`: when neither or both of `reduce_by` and `reduce_to` is given, or when the one given is not a positive multiple of `0.01`.
+- `ArgumentError`: when the route is missing, when neither or both of `reduce_by` and `reduce_to` is given, or when the one given is not a positive multiple of `0.01`.
 - `KalshiError`: when the exchange refuses the request.
 
 ### Example
@@ -784,8 +865,9 @@ function decrease(client::KalshiClient, order::Union{Order,AbstractString};
     reduce_by::Union{Nothing,Float64} = nothing,
     reduce_to::Union{Nothing,Float64} = nothing,
     market_ticker::Union{Nothing,String} = nothing,
-    subaccount::Union{Nothing,Int64} = nothing)::Order
+    subaccount::Union{Nothing,Int64} = nothing, exchange_index::Union{Nothing,Int64} = nothing)::Order
 
+    # A decrease has exactly one size instruction -
     if (isnothing(reduce_by) == true && isnothing(reduce_to) == true)
         throw(ArgumentError("decrease needs exactly one of reduce_by or reduce_to, and " *
             "it was given neither. To remove the whole order, use cancel."));
@@ -795,6 +877,7 @@ function decrease(client::KalshiClient, order::Union{Order,AbstractString};
             "it was given both. reduce_by takes contracts off; reduce_to leaves that many."));
     end
 
+    # Encode hundredths of a contract as decimal text -
     payload = Dict{String,Any}();
     if (isnothing(reduce_by) == false)
         payload["reduce_by"] = _fixed_point_count(reduce_by);
@@ -802,20 +885,18 @@ function decrease(client::KalshiClient, order::Union{Order,AbstractString};
         payload["reduce_to"] = _fixed_point_count(reduce_to);
     end
 
-    # the ticker is on the Order already, so there is no reason to ask for it again -
-    ticker = market_ticker;
-    if (isnothing(ticker) == true && isa(order, Order) == true &&
-        ismissing(order.ticker) == false)
-        ticker = order.ticker;
-    end
-    if (isnothing(ticker) == false)
+    # The account goes in the query. The ticker and shard go in the body -
+    ticker, account, index = _order_route(order, market_ticker, subaccount, exchange_index);
+    _set_route!(payload, nothing, index);
+    if !isnothing(ticker)
         payload["market_ticker"] = ticker;
     end
 
+    # Preserve the same route for a later cancel or amendment -
     model = build(MyKalshiDecreaseOrderEndpointModel, (order_id = _order_id_of(order),
-        subaccount = subaccount, payload = payload));
-
-    return api(client, model; handler = _order_handler);
+        subaccount = account, payload = payload));
+    context = _followup_context(order, ticker, account, index);
+    return api(client, model; handler = (type, body) -> _order_handler(type, body; context...));
 end
 
 # --- PUBLIC METHODS ABOVE HERE -------------------------------------------------------------------------------- #

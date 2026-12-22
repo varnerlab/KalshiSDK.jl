@@ -965,8 +965,8 @@ run. The stream code did not change in the refactor, and the same script passed
 was converted to `build(...)` and parses, and was not run.
 
 **Not done.** At the time of this refactor the package covered 43 of the 147
-operations in the OpenAPI document. §5.14 added the other 104. The order models
-cannot set `cancel_order_on_pause` or `exchange_index`, and `amend` cannot set
+operations in the OpenAPI document. §5.14 added the other 104. The trading verbs now accept
+`exchange_index`. The order models still lack `cancel_order_on_pause`, and `amend` cannot set
 `client_order_id`, `updated_client_order_id`, or `expiration_time`.
 
 ### 5.14 Full coverage of 2026-12-11: a model for each of the 147 operations
@@ -1077,18 +1077,17 @@ this repository. It has no dependency of its own. The setup is in
 - `src/catalog/` holds the tools, one file for each area.
 - The `read_endpoint` and `write_endpoint` tools reach every endpoint. The `read_endpoint` tool refuses an endpoint that writes, so a host that is allowed to call it without asking cannot change the account through it.
 
-**What the server reads from the SDK that the SDK does not export.**
-`KalshiSDK._http_method(...)`, `KalshiSDK._is_paginated(...)`, and
-`KalshiSDK._fixed_point_dollars(...)`. A test in `test/mcp.jl` calls each one,
-so a rename fails that test.
+The server uses SDK helpers to identify the HTTP method and pagination,
+format prices, translate order directions and classify uncertain responses.
+The tests in `test/mcp.jl` and `test/order_writes.jl` exercise those paths.
 
 **Rules the server follows, each with a test.**
 
 - The server signs requests, so `load_server_configuration(...)` refuses a `base_url` that is not `KALSHI_DEMO_BASE_URL` or `KALSHI_PRODUCTION_BASE_URL`. Apart from that check, the server does not treat the two exchanges differently.
 - The key id and the path of the private key are replaced by placeholders in every result and every error. A private key that `GenerateApiKey` returns is saved to a file with mode `600`, and the result holds the path of the file.
-- An order or a transfer gets its `client_order_id` or `client_transfer_id` before the request is sent. When the answer never arrives (a network failure, or a status of `500` or more), the tool returns an error that starts with `OUTCOME UNKNOWN` and names the identifier. A refusal of the exchange, a status from `400` to `499`, is an ordinary error.
-- An order tool returns the receipt of the exchange and, under `order`, a read of the order that the tool makes after the request. The reason is the order that was placed and canceled on the demo exchange on 2026-12-11, one YES contract at `0.01`: the answer to the new order held the order id and the counts and no status or price, the answer to the cancel held the order id and `reduced_by` only, and a read straight after the cancel still returned `resting`. The tool makes up to three reads, half a second apart: it reads again when the exchange answers `404 not_found`, and after a cancel it reads again while the order still reads as `resting`. A read that fails for any other reason is not repeated, and the result then says that the request was sent and that the order is not verified.
-- A long table comes back in blocks of at most `300` rows and at most `50000` characters of JSON. The `first_row` argument starts the next block, and the cursor of the next page of Kalshi comes with the last block of a page, so no row is skipped.
+- A timeout, dropped connection, HTTP 408 or 5xx can leave a write's outcome unknown. The order and transfer tools report `OUTCOME UNKNOWN` with the relevant identifier. Allow for delayed reads and reconcile orders and fills or transfer history and balances. Resubmit only after establishing that the first attempt had no effect.
+- An accepted order write returns its receipt separately from the order readback. The server retries a stale or missing order up to twice, half a second apart. If the order still fails verification, the result keeps the receipt, sets `sent=true` and `verified=false`, and explains why.
+- The server splits long tables into blocks of up to 300 rows. A `continuation_token` resumes an exchange page from the same response. If the token is unavailable, restart the page. Only the final block carries the exchange cursor for the next page.
 
 **Two changes to the SDK.** The markets table has a new last column,
 `exchange_index`, the exchange instance a market trades on, because an order
@@ -1217,18 +1216,11 @@ keeps every page in memory until the CSV file is written.
   two-sided-quote check. `scripts/stream_check.jl` rung 6 does exactly this and
   can be copied. Still open only because `capture_fixtures.jl` has not been
   changed yet.
-- **[open] The V2 trading rewrite is unverified against the live exchange.** The
-  code is written and offline-green (§4.3): seven compile-check layers, 632
-  passing assertions, and the arithmetic swept exhaustively in Julia (§5.5).
-  None of that proves the exchange agrees. The check that settles it: submit a
-  1-contract `buy`/`no` limit at a price that cannot fill, and confirm the
-  returned `Order` has `book_side == "ask"` and the YES price the §4.4 table
-  predicts. Do this on demo first, and check `base_url` in
-  `conf/Configuration.toml` before you do: the template names the demo host.
-  The same order would settle two more things §5.12 left open: what a sell
-  comes back as, and what the batch create response wraps each order in.
-  `_orders_handler` reads each entry of a batch response as an order record,
-  and that shape has not been seen.
+- **[open] Live V2 coverage is limited.** The offline tests in
+  `test/order_writes.jl` exercise compact receipts, mixed batch outcomes and
+  routing across writes. A compact receipt can omit price and direction.
+  To check the exchange's side and price independently, compare a full order
+  read with the submitted terms after the read service catches up.
 - **[open] The repository is not under git** (§5.7). No diff, no undo, no
   blame. It also blocks the real Documenter build (§5.6).
 - **CLOSED: the gap-recovery path.** Forced deliberately and now verified live

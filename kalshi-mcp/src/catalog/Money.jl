@@ -49,7 +49,7 @@ function _transfer_between_instances(arguments::AbstractDict, configuration::Abs
     end
     amount = _transfer_units(amount_dollars);
 
-    # the transfer gets its identifier before it is sent, so the same transfer sent twice moves the money once -
+    # assign an identifier for reconciliation before sending the transfer -
     if (isnothing(client_transfer_id) == true)
         client_transfer_id = _new_identifier();
     end
@@ -63,8 +63,7 @@ function _transfer_between_instances(arguments::AbstractDict, configuration::Abs
 
     # send the transfer -
     answer = _send_write(configuration, model, "transfer", "Call get_transfers, and look for the client_transfer_id " *
-        "\"$(client_transfer_id)\". Call get_balance for the balance on each exchange instance. If you send the " *
-        "transfer again, pass the same client_transfer_id, so that the money moves once.");
+        "\"$(client_transfer_id)\". Allow for delayed reads and call get_balance for the balance on each exchange instance.");
 
     # the answer of the exchange, and the balance on each instance after the transfer -
     result = Dict{String,Any}();
@@ -103,8 +102,7 @@ function _add_money_tools!(tools::Array{MyMCPToolModel,1}, endpoints::AbstractDi
     properties["to_subaccount"] = _property("integer", "The subaccount that the money goes to. 0 is the primary account. " *
         "Leave it out for an account with no subaccounts.");
     properties["client_transfer_id"] = _property("string", "Your own identifier for the transfer, a UUID. Leave it out, " *
-        "and the server makes one. Pass the client_transfer_id of an earlier call only to send that same transfer " *
-        "again after an unknown outcome.");
+        "and the server makes one. Check transfer history and balances before repeating an uncertain request.");
     push!(tools, build(MyMCPToolModel, (name = "transfer_between_instances",
         description = "Move money of the account from one exchange instance to another. THIS MOVES MONEY. Call it " *
             "only after the user asks for this transfer, and say the amount and the two instances first. An order " *
@@ -116,8 +114,7 @@ function _add_money_tools!(tools::Array{MyMCPToolModel,1}, endpoints::AbstractDi
 
     push!(tools, _endpoint_tool(endpoints, "get_transfers",
         "Read the transfers between exchange instances that the account has made, one row for each transfer. The " *
-        "columns are the fields that Kalshi sends. Kalshi counts the amount of a transfer in hundredths of a cent: " *
-        "10000 is one dollar.",
+        "amount field is in dollars. For example, 10.2500 means 10 dollars and 25 cents.",
         "GetIntraExchangeInstanceTransfers", _get_transfers));
 
     return nothing;

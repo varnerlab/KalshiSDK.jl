@@ -1425,7 +1425,12 @@ function _assert_endpoint(model::MyKalshiBatchCreateOrdersEndpointModel)::MyKals
     name = "MyKalshiBatchCreateOrdersEndpointModel";
     _assert_built(model, name);
 
-    # the request body holds the keys that the exchange requires -
+    # Only the entries carry account and routing information -
+    if haskey(model.payload, "subaccount")
+        throw(ArgumentError("$(name): put subaccount on each order, not on the batch wrapper."));
+    end
+
+    # check the required keys on every order -
     orders = _assert_orders_list(model.payload, name);
     for (index, order) ∈ enumerate(orders)
         _assert_body_keys(order, _KALSHI_ORDER_BODY_KEYS, "order $(index) of the payload", name);
@@ -1434,21 +1439,35 @@ function _assert_endpoint(model::MyKalshiBatchCreateOrdersEndpointModel)::MyKals
     return model;
 end
 
+# An order ID contains no shard information. Validate the raw endpoint as well as the trading verbs -
+function _assert_order_route(ticker, index, name)
+
+    # These values can come from an untyped JSON payload -
+    if !isnothing(ticker) && !(ticker isa String)
+        throw(ArgumentError("$(name) needs a string market_ticker."));
+    end
+
+    # A nonnegative index selects the shard directly. Minus one requires routing by ticker -
+    if !isnothing(index) && !(index isa Int64 && index >= -1)
+        throw(ArgumentError("$(name) needs an integer exchange_index of at least -1."));
+    end
+
+    # Prevent an unintentional fallback to shard zero -
+    _assert_text(ticker, "market_ticker", name);
+    if isnothing(ticker) && (isnothing(index) || index == -1)
+        throw(ArgumentError("$(name) needs market_ticker or a nonnegative exchange_index to route the order."));
+    end
+end
+
 # DELETE /portfolio/events/orders/{order_id} -
 function _assert_endpoint(model::MyKalshiCancelOrderEndpointModel)::MyKalshiCancelOrderEndpointModel
 
+    # Check the order ID, account and shard before signing the cancellation -
     name = "MyKalshiCancelOrderEndpointModel";
     _assert_built(model, name);
-
-    # the values that go into the path of the URL -
     _assert_path_value(model.order_id, "order_id", name);
-
-    # text: not blank, and from the list of the exchange when there is one -
-    _assert_text(model.market_ticker, "market_ticker", name);
-
-    # numbers: not negative, and inside the limits of the exchange -
     _assert_at_least(model.subaccount, 0, "subaccount", name);
-    _assert_at_least(model.exchange_index, 0, "exchange_index", name);
+    _assert_order_route(model.market_ticker, model.exchange_index, name);
 
     return model;
 end
@@ -1517,6 +1536,9 @@ function _assert_endpoint(model::MyKalshiDecreaseOrderEndpointModel)::MyKalshiDe
         throw(ArgumentError("$(name): the payload needs exactly one of the \"reduce_by\" " *
             "and \"reduce_to\" keys."));
     end
+
+    # Decreases carry their routing fields in the body -
+    _assert_order_route(get(model.payload, "market_ticker", nothing), get(model.payload, "exchange_index", nothing), name);
 
     return model;
 end
@@ -6673,7 +6695,7 @@ The [`submit`](@ref) function builds this model for you, so you rarely call this
 ### Arguments
 - `model::Type{MyKalshiBatchCreateOrdersEndpointModel}`: the type of the model to build.
 - `data::NamedTuple`: the data of the request, with the keys:
-    - `payload::Dict{String,Any}` (required): the JSON body of the request, as a dictionary. The dictionary must hold an `"orders"` list of at least one order, and each order must hold the keys `"ticker"`, `"side"`, `"count"`, `"price"`, `"time_in_force"`, and `"self_trade_prevention_type"`.
+    - `payload::Dict{String,Any}` (required): the JSON body of the request, as a dictionary. If selecting a subaccount, set `subaccount` on each entry. The dictionary must hold an `"orders"` list of at least one order, and each order must hold the keys `"ticker"`, `"side"`, `"count"`, `"price"`, `"time_in_force"`, and `"self_trade_prevention_type"`.
 
 ### Returns
 - `MyKalshiBatchCreateOrdersEndpointModel`: the model, ready to pass to [`api`](@ref).
@@ -6757,22 +6779,22 @@ The [`cancel`](@ref) function builds this model for you, so you rarely call this
 - `model::Type{MyKalshiCancelOrderEndpointModel}`: the type of the model to build.
 - `data::NamedTuple`: the data of the request, with the keys:
     - `order_id::String` (required): the identifier the exchange gave the order.
-    - `market_ticker::String` (optional): the market of the order, which speeds up the cancel.
+    - `market_ticker::String` (optional): the market of the order, used for routing when no exchange index is specified.
     - `subaccount::Int64` (optional): the subaccount of the order, when your account has more than one.
     - `exchange_index::Int64` (optional): the exchange instance of the order.
 
-  An optional key that is left out is left out of the request.
+  Supply `market_ticker` or a nonnegative `exchange_index` to route the order.
 
 ### Returns
 - `MyKalshiCancelOrderEndpointModel`: the model, ready to pass to [`api`](@ref).
 
 ### Throws
-- `ArgumentError`: when `data` holds a key that is not listed under Arguments, when a required key is missing, when a value is of the wrong type, or when `data` holds blank text, a negative number, or an `order_id` that is blank or that holds a space, `/`, `?`, or `#`.
+- `ArgumentError`: when `data` holds a key that is not listed under Arguments, when a required key is missing, when a value is of the wrong type, or when `data` lacks a valid route or holds an `order_id` that is blank or that holds a space, `/`, `?`, or `#`.
 
 ### Example
 ```julia
 model = build(MyKalshiCancelOrderEndpointModel, (
-    order_id = "7d4e7ec2-1f0b-4c4e-9d39-3f0e6a1b2c3d",));
+    order_id = "7d4e7ec2-1f0b-4c4e-9d39-3f0e6a1b2c3d", market_ticker = "KXBTCD-26DEC31-T100000"));
 ```
 """
 function build(model::Type{MyKalshiCancelOrderEndpointModel}, data::NamedTuple)::MyKalshiCancelOrderEndpointModel
@@ -6805,7 +6827,7 @@ An HTTP DELETE call to this URL cancels one resting order.
 
 ### Returns
 - `String`: the complete URL string, e.g.
-  `"https://external-api.kalshi.com/trade-api/v2/portfolio/events/orders/<order_id>"`.
+  `"https://external-api.kalshi.com/trade-api/v2/portfolio/events/orders/<order_id>?market_ticker=KXBTCD-26DEC31-T100000"`.
   A parameter the model leaves unset is left out of the query string.
 
 ### Throws
@@ -6815,7 +6837,7 @@ An HTTP DELETE call to this URL cancels one resting order.
 ```julia
 client = load_client();
 model = build(MyKalshiCancelOrderEndpointModel, (
-    order_id = "7d4e7ec2-1f0b-4c4e-9d39-3f0e6a1b2c3d",));
+    order_id = "7d4e7ec2-1f0b-4c4e-9d39-3f0e6a1b2c3d", market_ticker = "KXBTCD-26DEC31-T100000"));
 request_url = url(client, model);
 ```
 """
@@ -7107,7 +7129,7 @@ The [`decrease`](@ref) function builds this model for you, so you rarely call th
 - `data::NamedTuple`: the data of the request, with the keys:
     - `order_id::String` (required): the identifier the exchange gave the order.
     - `subaccount::Int64` (optional): the subaccount of the order, when your account has more than one.
-    - `payload::Dict{String,Any}` (required): the JSON body of the request, as a dictionary. The dictionary must hold exactly one of the keys `"reduce_by"` and `"reduce_to"`.
+    - `payload::Dict{String,Any}` (required): the JSON body of the request, as a dictionary. The dictionary must hold exactly one of the keys `"reduce_by"` and `"reduce_to"`. Include `market_ticker` or a nonnegative `exchange_index` for routing.
 
   An optional key that is left out is left out of the request.
 
@@ -7119,7 +7141,7 @@ The [`decrease`](@ref) function builds this model for you, so you rarely call th
 
 ### Example
 ```julia
-payload = Dict{String,Any}("reduce_by" => "1.00");
+payload = Dict{String,Any}("reduce_by" => "1.00", "market_ticker" => "KXBTCD-26DEC31-T100000");
 model = build(MyKalshiDecreaseOrderEndpointModel, (
     order_id = "7d4e7ec2-1f0b-4c4e-9d39-3f0e6a1b2c3d", payload = payload));
 ```
@@ -7162,7 +7184,7 @@ An HTTP POST call to this URL reduces the remaining size of a resting order.
 ### Example
 ```julia
 client = load_client();
-payload = Dict{String,Any}("reduce_by" => "1.00");
+payload = Dict{String,Any}("reduce_by" => "1.00", "market_ticker" => "KXBTCD-26DEC31-T100000");
 model = build(MyKalshiDecreaseOrderEndpointModel, (
     order_id = "7d4e7ec2-1f0b-4c4e-9d39-3f0e6a1b2c3d", payload = payload));
 request_url = url(client, model);

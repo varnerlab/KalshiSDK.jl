@@ -135,6 +135,7 @@ function check(directory::String)::Tuple{Bool,Vector{String}}
     #   died                  no `stopped` event: the heartbeat simply went cold
     #
     # Reporting these the same way is how a watchdog teaches you to ignore it.
+    data_failed = false;
     wrote_stopped = false;
     failed = false;
     events_path = joinpath(directory, "events.jsonl");
@@ -151,6 +152,13 @@ function check(directory::String)::Tuple{Bool,Vector{String}}
             if (event == "started")
                 break;          # the events before this one belong to an earlier run
             end
+
+            # A failed flush can be the last event before a normal shutdown -
+            if event in ("write_failed", "flush_failed", "close_failed")
+                data_failed = true;
+            end
+
+            # Classify the shutdown independently of data loss -
             if (event == "stopped")
                 wrote_stopped = true;
             end
@@ -167,6 +175,15 @@ function check(directory::String)::Tuple{Bool,Vector{String}}
 
     running = get(beat, "running", false);
 
+    # A clean shutdown cannot recover messages lost earlier in this run -
+    if data_failed || write_errors > 0
+        push!(problems, "The recording is incomplete. Check the disk and the data file errors in events.jsonl.");
+        if !running
+            return (false, vcat(lines, "", problems));
+        end
+    end
+
+    # Only a run without data loss can pass the clean-stop check -
     if (running == false && stopped_cleanly == true)
         push!(lines, "");
         push!(lines, "this recorder finished its run cleanly; it is not broken.");
@@ -198,10 +215,6 @@ function check(directory::String)::Tuple{Bool,Vector{String}}
         # live process whose stream is dead records nothing and looks healthy
         push!(problems, "the recorder is alive but its stream is not running, " *
             "so nothing is being recorded.");
-    end
-
-    if (write_errors > 0)
-        push!(problems, "$(write_errors) write error(s): check the disk.");
     end
 
     # Is it still receiving? A live process recording nothing is the failure a

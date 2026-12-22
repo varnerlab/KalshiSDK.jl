@@ -1086,6 +1086,16 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
         @test client.stream_url == "wss://external-api-ws.demo.kalshi.co"
         @test client.keytype == :detect
 
+        # The account can set the REST timeout and an individual client can override it -
+        @test client.readtimeout == 30
+        open(path, "a") do io
+            println(io, "readtimeout = 7");
+        end
+        @test load_client(path).readtimeout == 7
+        @test load_client(path; readtimeout = 2).readtimeout == 2
+        @test_throws ArgumentError load_client(path; readtimeout = 0)
+        @test_throws ArgumentError load_client(path; readtimeout = 1.5)
+
         @test_throws ArgumentError load_client(joinpath(directory, "absent.toml"))
         @test_throws ArgumentError load_client(path; section = "NotThere")
 
@@ -2894,6 +2904,11 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
     # The tests of the server in kalshi-mcp/, which lets an AI assistant call the
     # SDK. They run offline, against servers on this machine.
     include("mcp.jl")
+    include("order_writes.jl")
+    include("exchange_reads.jl")
+
+    # Check recorder health through the command-line watchdog -
+    include("recording_health.jl")
 
     # ------------------------------------------------------------- fixtures
     # Responses captured from the live exchange by scripts/capture_fixtures.jl.

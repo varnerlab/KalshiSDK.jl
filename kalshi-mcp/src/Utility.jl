@@ -135,8 +135,8 @@ function _write_csv(path::String, df::DataFrames.DataFrame)::Nothing
 end
 
 # A new identifier for an order or a transfer, a version 4 UUID as text, e.g.,
-# 3f2b8c1e-9d4a-4e7b-a1c2-5d6e7f8091a2. The tool makes the identifier before it sends the request, so that the
-# same request sent twice is one order or one transfer at the exchange. A version 4 UUID is 128 random bits, of
+# 3f2b8c1e-9d4a-4e7b-a1c2-5d6e7f8091a2. An identifier generated before the request lets callers reconcile
+# a lost response. The same generator supplies opaque continuation tokens. A version 4 UUID is 128 bits, of
 # which six are fixed: four bits hold the version, 4, and two bits hold the variant of the UUID standard -
 function _new_identifier()::String
 
