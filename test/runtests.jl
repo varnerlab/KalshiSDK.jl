@@ -2357,6 +2357,25 @@ domain(model::AbstractKalshiTradingEndpointModel) = :trading;
         @test isfile(recorder.heartbeat_path * ".tmp") == false
     end
 
+    @testset "a delayed flush cannot change the final heartbeat" begin
+        directory = mktempdir();
+        recorder = connect_recorder(CLIENT; market_tickers = ["M1"], output_dir = directory);
+        recorder.running = true;
+        KalshiSDK._write_heartbeat!(recorder);
+        previous = read(recorder.heartbeat_path, String);
+        @test JSON.parse(previous)["running"] == true
+
+        # Simulate a signal arriving with the ordinary heartbeat still open.
+        # The process can flush that handle after the exit hook returns.
+        open(recorder.heartbeat_path * ".tmp", "a") do interrupted
+            KalshiSDK._stop_at_exit!(recorder);
+            write(interrupted, previous);
+        end
+        final_beat = JSON.parse(read(recorder.heartbeat_path, String));
+        @test final_beat["running"] == false
+        @test !isfile(recorder.heartbeat_path * ".stopped.tmp")
+    end
+
     @testset "an empty snapshot is logged as an empty snapshot" begin
         directory = mktempdir();
         recorder = connect_recorder(CLIENT; market_tickers = ["M1"],

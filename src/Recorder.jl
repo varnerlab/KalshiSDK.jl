@@ -502,7 +502,10 @@ function _write_heartbeat!(recorder::KalshiRecorder)
         "counters" => recorder.counters,
     );
 
-    temporary = recorder.heartbeat_path * ".tmp";
+    # A signal can interrupt a heartbeat with its temporary file still open.
+    # Give the final heartbeat a separate file so a late flush of the old
+    # handle cannot overwrite or append to the stopped recorder's status.
+    temporary = recorder.heartbeat_path * (recorder.running ? ".tmp" : ".stopped.tmp");
     try
         write(temporary, JSON.json(beat, 2) * "\n");
 
