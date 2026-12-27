@@ -4,11 +4,11 @@ using KalshiSDK
 DocMeta.setdocmeta!(KalshiSDK, :DocTestSetup, :(using KalshiSDK); recursive = true)
 
 # The repository that hosts this package. Change these two together when the
-# package moves, e.g. to github.com/varnerlab/kalshi-sdk: the canonical URL is
+# package moves, e.g. to github.com/varnerlab/KalshiSDK.jl: the canonical URL is
 # where the built docs are served, and a wrong one sends the version selector
 # and search engines to a site that is not there.
-const GITHUB_REPO = "github.com/varnerlab/kalshi-sdk"
-const CANONICAL_URL = "https://varnerlab.github.io/kalshi-sdk"
+const GITHUB_REPO = "github.com/varnerlab/KalshiSDK.jl"
+const CANONICAL_URL = "https://varnerlab.github.io/KalshiSDK.jl"
 
 makedocs(;
     modules  = [KalshiSDK],

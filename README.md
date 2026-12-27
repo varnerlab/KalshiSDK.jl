@@ -1,22 +1,22 @@
 # KalshiSDK.jl
 
-[![CI](https://github.com/varnerlab/kalshi-sdk/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/varnerlab/kalshi-sdk/actions/workflows/CI.yml?query=branch%3Amain) [![Docs](https://img.shields.io/badge/docs-dev-blue.svg)](https://varnerlab.org/kalshi-sdk/dev/)
+[![CI](https://github.com/varnerlab/KalshiSDK.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/varnerlab/KalshiSDK.jl/actions/workflows/CI.yml?query=branch%3Amain) [![Docs](https://img.shields.io/badge/docs-dev-blue.svg)](https://varnerlab.org/KalshiSDK.jl/dev/)
 
 A Julia client for the trading and market data API of [Kalshi](https://kalshi.com),
-built on the architecture of [Alpaca.jl](https://github.com/varnerlab/alpaca-markets-sdk):
+built on the architecture of [AlpacaSDK.jl](https://github.com/varnerlab/AlpacaSDK.jl):
 a client object, one model type per endpoint under a type hierarchy, `api(client, model)`
 returning a `DataFrame`, trading verbs, and a websocket stream.
 KalshiSDK.jl is an unofficial package. Kalshi did not write it, and does not endorse or
 support it.
 
-The documentation is published at [varnerlab.org/kalshi-sdk](https://varnerlab.org/kalshi-sdk/dev/).
+The documentation is published at [varnerlab.org/KalshiSDK.jl](https://varnerlab.org/KalshiSDK.jl/dev/).
 The Documentation section at the end of this file explains how to build it locally.
 
 ## Install
 
 ```julia
 using Pkg
-Pkg.add(url = "https://github.com/varnerlab/kalshi-sdk.git")
+Pkg.add(url = "https://github.com/varnerlab/KalshiSDK.jl.git")
 ```
 
 Needs Julia 1.9 or later and the `openssl` binary on your `PATH`, which signs the
@@ -286,3 +286,11 @@ julia --project=docs docs/make.jl
 The result lands in `docs/build/`. The `.github/workflows/Docs.yml` workflow builds and
 deploys it on every push to `main`; the repository and canonical URL are set at
 the top of `docs/make.jl` and need changing together if the package moves.
+
+## Citation
+
+Please cite the version of KalshiSDK.jl you used. GitHub's **Cite this repository** menu provides a citation based on [CITATION.cff](CITATION.cff).
+
+## Development
+
+We used Claude to help implement the API client, write tests and draft documentation. A human maintainer reviewed the generated code. We used OpenAI Codex to help prepare the package for Julia's General registry and check the installation and tests.

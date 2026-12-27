@@ -14,7 +14,7 @@ opens the websocket feed.
 
 ```julia
 using Pkg
-Pkg.add(url = "https://github.com/varnerlab/kalshi-sdk.git")
+Pkg.add(url = "https://github.com/varnerlab/KalshiSDK.jl.git")
 ```
 
 Needs Julia 1.9 or later and the `openssl` binary on your `PATH`, which signs

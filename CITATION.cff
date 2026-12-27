@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "Please cite the version of this software used in your work."
+type: software
+title: "KalshiSDK.jl: A Julia client for Kalshi market data and trading"
+authors:
+  - name: "Cornell MEng Prediction Markets Team"
+version: "0.1.0"
+repository-code: "https://github.com/varnerlab/KalshiSDK.jl"
+license: MIT

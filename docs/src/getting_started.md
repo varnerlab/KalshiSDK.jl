@@ -7,7 +7,7 @@ Julia 1.9 or later, the `openssl` binary on your `PATH`, and a Kalshi account.
 
 ```julia
 using Pkg
-Pkg.add(url = "https://github.com/varnerlab/kalshi-sdk.git")
+Pkg.add(url = "https://github.com/varnerlab/KalshiSDK.jl.git")
 ```
 
 ## 2. Make an API key
