@@ -36,6 +36,17 @@ jobs:
         if: matrix.julia-version == '1' && matrix.os == 'ubuntu-latest'
         with:
           directories: src
+      - name: Summarize line coverage
+        if: matrix.julia-version == '1' && matrix.os == 'ubuntu-latest'
+        run: |
+          awk -F: '
+            /^LH:/ { hit += $2 }
+            /^LF:/ { total += $2 }
+            END {
+              if (total == 0) exit 1
+              printf "Line coverage in `src/` is **%.1f%%** (%d of %d lines).\n", 100*hit/total, hit, total
+            }
+          ' lcov.info >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: matrix.julia-version == '1' && matrix.os == 'ubuntu-latest'
         with:
@@ -60,8 +71,15 @@ jobs:
         with:
           name: coverage
       - uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
+        id: codecov
+        continue-on-error: true
         with:
           use_oidc: true
           files: lcov.info
           disable_search: true
           fail_ci_if_error: true
+      - name: Report an unavailable Codecov upload
+        if: steps.codecov.outcome == 'failure'
+        run: |
+          echo "::warning::Codecov upload failed. The coverage artifact and Julia test summary are available on this run."
+          echo "Codecov upload failed. See the coverage artifact and the Linux test summary for this run." >> "$GITHUB_STEP_SUMMARY"
