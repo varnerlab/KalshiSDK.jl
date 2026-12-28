@@ -1106,7 +1106,7 @@ end
     @testset "server.jl speaks MCP on its standard output, and nothing else" begin
         # start the server as a host does, from another folder, with a credentials file that is not there
         script = joinpath(@__DIR__, "..", "kalshi-mcp", "server.jl");
-        project = joinpath(@__DIR__, "..");
+        project = dirname(Base.active_project());
         absent = joinpath(mktempdir(), "absent.toml");
         input = """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
             {"jsonrpc":"2.0","method":"notifications/initialized"}
@@ -1117,9 +1117,10 @@ end
         command = Cmd(`$(Base.julia_cmd()) --startup-file=no --project=$(project) $(script)`; dir = tempdir());
         command = addenv(command, "KALSHI_CONFIGURATION" => absent, "KALSHI_SECTION" => "");
 
-        # Pkg.test() runs this file with a load path that holds the test environment only, and a child process
-        # inherits it. A host starts the server with the load path of the user, so we take the two settings away -
-        command = addenv(command, "JULIA_LOAD_PATH" => nothing, "JULIA_PROJECT" => nothing);
+        # Include.jl activates the source directory, which has no Manifest.toml in an
+        # installed package. Keep imports on Pkg.test()'s resolved environment even then.
+        load_path = join([project, "@stdlib"], Sys.iswindows() ? ';' : ':');
+        command = addenv(command, "JULIA_LOAD_PATH" => load_path);
         output = IOBuffer();
         run(pipeline(command; stdin = IOBuffer(input), stdout = output, stderr = devnull));
 

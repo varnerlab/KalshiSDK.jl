@@ -22,6 +22,7 @@ using DataFrames
 using Dates
 import HTTP
 import JSON
+import OpenSSL_CLI_jll: openssl
 
 const _PATH_TO_ROOT = dirname(dirname(@__FILE__));
 
@@ -73,16 +74,11 @@ end
 """
     check_openssl() -> String
 
-Rung 1: `openssl` signs every request, so it has to be on the PATH.
+Rung 1: Check the OpenSSL executable that the SDK uses to sign requests.
 """
 function check_openssl()::String
 
-    path = Sys.which("openssl");
-    if (isnothing(path) == true)
-        throw(ErrorException("openssl not found; install it first"));
-    end
-
-    return String(path);
+    return chomp(read(`$(openssl()) version`, String));
 end
 
 """
@@ -409,7 +405,7 @@ println("=" ^ 78);
 # the first six rungs make no network calls, and each needs the ones before it,
 # so the first failure among them ends the run -
 offline_rungs = [
-    (1, "openssl is on the PATH", check_openssl),
+    (1, "the packaged OpenSSL executable runs", check_openssl),
     (2, "the client loads", check_client_loads),
     (3, "the private key is readable", check_private_key),
     (4, "url(...) builds a request URL", check_url),

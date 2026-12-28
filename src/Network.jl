@@ -205,26 +205,6 @@ function _signing_path(request_url::String)::String
 end
 
 """
-    _assert_openssl_available()
-
-Check that `openssl` is on the PATH. We sign with it, so a missing binary is
-worth catching here, with a message that says what to install, rather than
-inside the first signature.
-
-### Throws
-- `ErrorException`: when `openssl` is not on the PATH.
-"""
-function _assert_openssl_available()
-
-    if (Sys.which("openssl") === nothing)
-        throw(ErrorException("KalshiSDK signs its requests with openssl, and openssl is not " *
-            "on the PATH. Install it, e.g. with `brew install openssl` or `apt install openssl`."));
-    end
-
-    return nothing;
-end
-
-"""
     _detect_key_type(private_key_path::String) -> Symbol
 
 Return `:ed25519` or `:rsa` by asking `openssl` what the key is. We ask rather
@@ -236,13 +216,11 @@ same PKCS#8 header and the header does not say which it is.
 """
 function _detect_key_type(private_key_path::String)::Symbol
 
-    _assert_openssl_available();
-
     # the error of openssl can quote the contents of the file, which is the
     # private key, so we throw our own error in its place -
     description = nothing;
     try
-        description = read(pipeline(`openssl pkey -in $(private_key_path) -noout -text`,
+        description = read(pipeline(`$(openssl()) pkey -in $(private_key_path) -noout -text`,
             stderr = devnull), String);
     catch
         throw(ArgumentError("We cannot read a private key from $(private_key_path). " *
@@ -270,8 +248,6 @@ digest, which is what Kalshi expects.
 """
 function _sign_text(private_key_path::String, text::String, keytype::Symbol)::String
 
-    _assert_openssl_available();
-
     # openssl reads and writes files, so we work in a directory that is removed
     # when we are done, whether the signing worked or not -
     directory = mktempdir();
@@ -280,9 +256,9 @@ function _sign_text(private_key_path::String, text::String, keytype::Symbol)::St
         signature_path = joinpath(directory, "signature.bin");
         write(message_path, text);
 
-        command = `openssl dgst -sha256 -sign $(private_key_path) -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:digest -out $(signature_path) $(message_path)`;
+        command = `$(openssl()) dgst -sha256 -sign $(private_key_path) -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:digest -out $(signature_path) $(message_path)`;
         if (keytype == :ed25519)
-            command = `openssl pkeyutl -sign -inkey $(private_key_path) -rawin -in $(message_path) -out $(signature_path)`;
+            command = `$(openssl()) pkeyutl -sign -inkey $(private_key_path) -rawin -in $(message_path) -out $(signature_path)`;
         end
 
         # the error of openssl can quote the contents of the key file, so its
@@ -530,7 +506,7 @@ request, with the JSON body of the model, and is never paginated.
 ### Throws
 - `KalshiError`: when the response status is not in the range 200 to 299.
 - `ArgumentError`: when `max_pages` is less than `1`, when the exchange cannot be reached, when the URL is malformed, or when a second page is needed and the handler returned a result that cannot be merged. The check of `max_pages` sends no request.
-- `ErrorException`: when `openssl`, which signs the request, is not on the PATH, or when the exchange returns a cursor it has already returned, which would otherwise repeat the same pages without end.
+- `ErrorException`: when the exchange returns a cursor it has already returned, which would otherwise repeat the same pages without end.
 
 ### Example
 ```julia

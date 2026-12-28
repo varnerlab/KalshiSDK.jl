@@ -22,7 +22,7 @@ Two consequences are worth knowing before you debug a `401`:
 - **The headers are rebuilt for every request.** The timestamp is inside the signed text, so a cached header dictionary stops working within seconds. This is handled for you, including across a websocket reconnect.
 - **Your clock is part of the signature.** A system clock more than a few seconds out invalidates every request, and the only symptom is a bare `401`. If signing works and the call still fails, check the clock before you check the key.
 
-Signing shells out to the `openssl` binary, which must be on your `PATH`.
+The SDK signs requests with the executable supplied by `OpenSSL_CLI_jll`.
 Ed25519 and RSA-PSS keys are both supported, and the algorithm is detected from
 the key file on the first signature and then cached on the client.
 

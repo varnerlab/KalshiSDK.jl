@@ -3,6 +3,7 @@ module KalshiSDK
     # load external packages -
     import HTTP # make the HTTP calls and the websocket connection, and encode text for a URL
     import JSON # parse the JSON text that Kalshi returns, and write the bodies we send
+    import OpenSSL_CLI_jll: openssl # the executable used to sign requests
     import TOML # read the configuration file that names the credentials
     import Base64: base64encode # encode the signature of a request
     import Dates: DateTime, unix2datetime, datetime2unix, now, UTC # the timestamps on the records

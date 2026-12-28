@@ -19,8 +19,8 @@ using Pkg
 Pkg.add(url = "https://github.com/varnerlab/KalshiSDK.jl.git")
 ```
 
-Needs Julia 1.9 or later and the `openssl` binary on your `PATH`, which signs the
-requests.
+Requires Julia 1.10 or later. Julia installs the OpenSSL executable used to sign
+requests through `OpenSSL_CLI_jll`.
 
 ## Credentials
 
@@ -83,6 +83,22 @@ end
 The `url(client, model)` function gives the request URL on its own, which is what you look at
 when a call fails: a failure is almost always either the wrong URL or a rejected
 signature, and the URL tells you which.
+
+## Using multiple SDKs
+
+The Varnerlab SDKs deliberately use the same names for common operations. Each module defines its own `url` and `api` functions. When you use several SDKs together, `import` the modules and qualify each call so Julia knows which function to use.
+
+With the Kalshi client from the previous example, you can inspect both URLs without sending either request.
+
+```julia
+import KalshiSDK, GdeltSDK
+
+status = KalshiSDK.build(KalshiSDK.MyKalshiGetExchangeStatusEndpointModel)
+KalshiSDK.url(client, status)
+
+files = GdeltSDK.build(GdeltSDK.MyGdeltLatestFilesEndpointModel)
+GdeltSDK.url(GdeltSDK.GdeltClient(), files)
+```
 
 ## The type hierarchy
 
@@ -293,4 +309,4 @@ Please cite the version of KalshiSDK.jl you used. GitHub's **Cite this repositor
 
 ## Development
 
-We used Claude to help implement the API client, write tests and draft documentation. A human maintainer reviewed the generated code. We used OpenAI Codex to help prepare the package for Julia's General registry and check the installation and tests.
+We used Claude to help implement the API client, write tests and draft documentation. A human maintainer reviewed the generated code. We used OpenAI Codex to help prepare the registration, package OpenSSL for signing, update the tests and set up coverage reporting.

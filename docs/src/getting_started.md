@@ -1,7 +1,7 @@
 # Getting Started
 
 This page takes you from a new API key to a table of resting orders. You need
-Julia 1.9 or later, the `openssl` binary on your `PATH`, and a Kalshi account.
+Julia 1.10 or later and a Kalshi account. Julia installs OpenSSL with the SDK.
 
 ## 1. Install the package
 

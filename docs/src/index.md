@@ -17,8 +17,8 @@ using Pkg
 Pkg.add(url = "https://github.com/varnerlab/KalshiSDK.jl.git")
 ```
 
-Needs Julia 1.9 or later and the `openssl` binary on your `PATH`, which signs
-the requests.
+Requires Julia 1.10 or later. Julia installs the OpenSSL executable used to sign
+requests through `OpenSSL_CLI_jll`.
 
 ## Features
 

@@ -5,6 +5,7 @@ using Test
 
 import JSON
 import HTTP
+import OpenSSL_CLI_jll: openssl
 
 # Every endpoint model in the package, found by reflection so a newly written
 # endpoint is covered without touching this file.
@@ -31,7 +32,7 @@ const CLIENT = KalshiClient(KALSHI_DEMO_BASE_URL, KALSHI_DEMO_STREAM_URL,
 # this machine. It is made here and thrown away at the end: it has never been
 # near an exchange. RSA, because every openssl build can make one.
 const SIGNING_KEY = tempname() * ".pem";
-run(pipeline(`openssl genrsa -out $(SIGNING_KEY) 2048`; stdout = devnull, stderr = devnull));
+run(pipeline(`$(openssl()) genrsa -out $(SIGNING_KEY) 2048`; stdout = devnull, stderr = devnull));
 
 # a port on this machine that nothing is listening on -
 function free_port()::Int
@@ -139,6 +140,20 @@ domain(model::AbstractKalshiMarketDataEndpointModel) = :public;
 domain(model::AbstractKalshiTradingEndpointModel) = :trading;
 
 @testset "KalshiSDK.jl" begin
+
+    @testset "signing without a system OpenSSL installation" begin
+        mktempdir() do directory
+            withenv("PATH" => directory) do
+                @test isnothing(Sys.which("openssl"))
+                edkey = joinpath(directory, "test key.pem");
+                run(`$(openssl()) genpkey -algorithm ED25519 -out $(edkey)`);
+                for (key, algorithm) in ((SIGNING_KEY, :rsa), (edkey, :ed25519))
+                    @test KalshiSDK._detect_key_type(key) == algorithm
+                    @test !isempty(KalshiSDK._sign_text(key, "test request", algorithm))
+                end
+            end
+        end
+    end
 
     # ------------------------------------------------------------- hierarchy
 
