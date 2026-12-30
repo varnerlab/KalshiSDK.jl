@@ -14,7 +14,7 @@ opens the websocket feed.
 
 ```julia
 using Pkg
-Pkg.add(url = "https://github.com/varnerlab/KalshiSDK.jl.git")
+Pkg.add("KalshiSDK")
 ```
 
 Requires Julia 1.10 or later. Julia installs the OpenSSL executable used to sign

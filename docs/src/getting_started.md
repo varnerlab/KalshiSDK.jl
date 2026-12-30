@@ -7,7 +7,7 @@ Julia 1.10 or later and a Kalshi account. Julia installs OpenSSL with the SDK.
 
 ```julia
 using Pkg
-Pkg.add(url = "https://github.com/varnerlab/KalshiSDK.jl.git")
+Pkg.add("KalshiSDK")
 ```
 
 ## 2. Make an API key

@@ -16,7 +16,7 @@ The Documentation section at the end of this file explains how to build it local
 
 ```julia
 using Pkg
-Pkg.add(url = "https://github.com/varnerlab/KalshiSDK.jl.git")
+Pkg.add("KalshiSDK")
 ```
 
 Requires Julia 1.10 or later. Julia installs the OpenSSL executable used to sign
